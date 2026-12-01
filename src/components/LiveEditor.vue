@@ -11,6 +11,7 @@
   import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
   import { tags } from '@lezer/highlight';
   import { parmScrub, setParm } from '../parm-scrub.js';
+  import { foldBaked } from '../fold-baked.js';
 
   const props = defineProps({
     text: String,
@@ -44,6 +45,7 @@
     ])),
     EditorView.lineWrapping,
     parmScrub(),
+    foldBaked(),   // the baked takes and gestures blocks arrive folded
   ];
   // The parm cells: told to the view after the text it indexes is in (the text watcher runs first)
   const cm = ref<any>(null);

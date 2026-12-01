@@ -10,6 +10,7 @@ import type { LanguageSupport } from '@codemirror/language';
 import type { Extension } from '@codemirror/state';
 import type { ViewUpdate } from '@codemirror/view';
 import { parmScrub, setParm } from '../parm-scrub.js';
+import { foldBaked } from '../fold-baked.js';
   
   const props = defineProps({
   	text: String,
@@ -35,7 +36,7 @@ const dark: Ref<boolean> = ref(
  * @see {@link https://codemirror.net/6/docs/ref/#language | @codemirror/language}
  */
 const lang: LanguageSupport = javascript();
-const extensions: Extension[] = [parmScrub()];
+const extensions: Extension[] = [parmScrub(), foldBaked()];
 
 // The parm cells: told to the view after the text it indexes is in (the text watcher runs first)
 const cm = ref<any>(null);

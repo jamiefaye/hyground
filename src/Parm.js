@@ -41,6 +41,7 @@ import { parseSketch } from './sketch-parse.js';
 import { generate } from 'astring';
 import { attachComments } from 'astravel';
 import { hydraFunctions, vertexFunctions } from './hydra-functions.js';
+import { arrayValue, makeGesture } from './gesture.js';
 
 // Three-letter codes for labels; anything not listed takes its first three letters.
 const ABBREV = {
@@ -241,6 +242,10 @@ export function parmSketch (text, options = {}) {
       const c = ctx && control(ctx, num.value, num.raw, node.start - offset, node.end - offset);
       if (!c) return undefined;
       const call = callNode(c);
+      // a gesture bakes to a Hydra array, which only a plain argument of one of Hydra's own functions can be
+      // (not a number inside an expression, not the vertex extension's transforms: those read no sequences)
+      c.gest = !!direct && c.kind === 'arg' && !!ctx.meta && vtable[ctx.meta.name] !== ctx.meta;
+      c.direct = !!direct;   // the argument itself (a function may stand there), not a number inside an expression
       return direct && c.kind === 'arg' ? call : { type: 'CallExpression', callee: call, arguments: [], optional: false };
     }
     // let x = 0.5 / x = 0.5: the value is read where it sits, so the call form
@@ -405,16 +410,66 @@ export async function installParm (options = {}) {
   const place = (slot, label) => (placed.has(slot) ? placed.get(slot) : placeOne(slot, label));
   const keyOf = (device, channel, number) => `${device.id}:${channel == null ? '*' : channel}:${number}`;
 
+  // ---- gestures (gesture.js has the format and the arithmetic)
+  // What a sketch gets from parm() is `out`, not the knob itself: Hydra calls it every frame with
+  // { time, bpm }, and it answers with the knob, or with the slot's gesture read at that time exactly
+  // as Hydra reads a baked array. While a capture runs it is also the sampler: one (beat, value)
+  // a frame, on Hydra's own clock. A hand on the knob (a cc, a cell drag) takes over from a gesture
+  // for HOLD_MS past the last move.
+  const HOLD_MS = 600;
+  const gestures = new Map();   // slot -> { values, steps, smooth, name?, raw? }
+  const captures = new Map();   // slot -> { beats, steps, int, samples, beat0 }
+  const held = new Map();       // slot -> performance.now() until which the knob has it
+  const watchers = new Set();
+  const clock = { time: 0, bpm: 30, at: -1e9 };   // the last props a Hydra gave us
+  const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  const tell = (slot, why) => { for (const w of watchers) { try { w(slot, gestures.get(slot) || null, why); } catch (e) { console.warn('parm gesture watcher:', e); } } };
+  const finish = slot => {
+    const cap = captures.get(slot);
+    if (!cap) return;
+    captures.delete(slot);
+    if (!captures.size && fallbackTimer) { clearInterval(fallbackTimer); fallbackTimer = null; }
+    if (cap.samples.length) gestures.set(slot, makeGesture({ samples: cap.samples, beats: cap.beats, int: cap.int, bpm: clock.bpm }, { steps: cap.steps }));
+    tell(slot, 'captured');
+  };
+  const sample = (slot, cap, value) => {
+    const beat = clock.time * clock.bpm / 60;
+    if (cap.beat0 === undefined) cap.beat0 = beat;
+    const last = cap.samples[cap.samples.length - 1];
+    if (!last || beat > last.beat) cap.samples.push({ beat, value });
+    if (beat - cap.beat0 >= cap.beats) finish(slot);
+  };
+  const outOf = (slot, fn) => {
+    const out = props => {
+      if (props && typeof props.time === 'number') { clock.time = props.time; if (props.bpm > 0) clock.bpm = props.bpm; clock.at = now(); }
+      const cap = captures.get(slot);
+      if (cap) { const v = fn(); sample(slot, cap, v); return v; }
+      const g = gestures.get(slot);
+      if (g && !(held.get(slot) > now())) { const v = arrayValue(g.values, g.steps, g.smooth, clock.time, clock.bpm); if (typeof v === 'number' && isFinite(v)) return v; }
+      return fn();
+    };
+    out.set = v => fn.set(v); out.reset = () => fn.reset && fn.reset(); out.knob = fn;
+    return out;
+  };
+  // No Hydra in this window is reading the knob (the monitor is off, the picture is on the stage):
+  // the capture still runs, on this window's own clock at the last bpm seen, so the shape is kept
+  let fallbackTimer = null;
+  const fallbackTick = () => {
+    if (now() - clock.at < 200) return;
+    const t = now() / 1000;
+    for (const [slot, cap] of [...captures]) { const s = slots.get(slot); if (!s) { captures.delete(slot); continue; } clock.time = t; sample(slot, cap, s.fn()); }
+  };
+
   const parm = (slot, label, init, min, max, curve = 'linear') => {
     live.add(slot);
     const prev = slots.get(slot);
     // Inside an arrow function this runs every frame: the same control again is a lookup, not a registration
-    if (prev && prev.label === label && prev.init === init && prev.min === min && prev.max === max && prev.curve === curve) return prev.fn;
+    if (prev && prev.label === label && prev.init === init && prev.min === min && prev.max === max && prev.curve === curve) return prev.out;
     const t = place(slot, label);
     if (!t) { // more constants than knobs: a plain value, as written
       const fn = () => init; fn.set = () => {}; fn.reset = () => {}; fn.config = { min, max, init, curve: curve === 'int' ? 'linear' : curve };
-      slots.set(slot, { label, init, min, max, curve, fn, device: null, id: null, row: null });
-      return fn;
+      slots.set(slot, { label, init, min, max, curve, fn, out: outOf(slot, fn), device: null, id: null, row: null });
+      return slots.get(slot).out;
     }
     const { device, id, row } = t;
     const opts = { min, max, init, label };
@@ -430,10 +485,10 @@ export async function installParm (options = {}) {
     if (device.profile.feedback && device.profile.feedback.colour) opts.colour = palette.hue(familyFor(label), levelFor(prev && prev.fn.pos !== undefined ? prev.fn.pos : 0.5));
     const fn = device.cc(id, opts);
     if (!prev || prev.label !== label || prev.init !== init) fn.set(init); // a new sketch on this slot starts at its own value
-    slots.set(slot, { label, init, min, max, curve, fn, device, id, row });
+    slots.set(slot, { label, init, min, max, curve, fn, out: outOf(slot, fn), device, id, row });
     for (const a of fn.aliases || []) byKey.set(keyOf(device, a.channel, a.number), slot);
     if (device.profile.feedback && device.profile.feedback.text) device.text(id, [label, formatValue(fn(), curve)]);
-    return fn;
+    return slots.get(slot).out;
   };
   /** Start of a parmed sketch: the knobs are placed afresh; slots it does not use again lose their labels after the eval. */
   parm.begin = (kinds = '') => {
@@ -488,6 +543,47 @@ export async function installParm (options = {}) {
       if (at[1] === row.step[1] && d.page < n) d.setPage(d.page + 1);
     } else if (at[1] <= n) d.setPage(at[1]);
   });
+  parm.gesture = {
+    /** Start a capture on a slot: it ends by itself after `beats` beats (or at stop()) and plays from then on. */
+    start (slot, { beats = 4, steps = 8, int = false } = {}) {
+      if (!slots.has(slot)) return false;
+      held.delete(slot);
+      captures.set(slot, { beats, steps, int, samples: [], beat0: undefined });
+      if (!fallbackTimer && typeof setInterval !== 'undefined') fallbackTimer = setInterval(fallbackTick, 16);
+      tell(slot, 'recording');
+      return true;
+    },
+    /** End a capture early: what there is becomes the loop, closed from its last value round to its first. */
+    stop (slot) { finish(slot); },
+    /** Give a slot a gesture ({ values, steps, smooth }), or null to take it away. */
+    set (slot, g) {
+      captures.delete(slot);
+      if (g && g.values && g.values.length) gestures.set(slot, g); else gestures.delete(slot);
+      tell(slot, 'set');
+    },
+    get: slot => gestures.get(slot),
+    /** Every gesture and capture goes (a new sketch has the knobs). */
+    clear () { const had = [...gestures.keys(), ...captures.keys()]; gestures.clear(); captures.clear(); held.clear(); for (const slot of had) tell(slot, 'cleared'); },
+    /** A hand is on this slot's knob: the gesture steps back until HOLD_MS after the last touch. */
+    touch (slot) { held.set(slot, now() + HOLD_MS); },
+    /** 'rec', 'held' (a gesture, the knob has it for now), 'play' or null. */
+    state: slot => (captures.has(slot) ? 'rec' : gestures.has(slot) ? (held.get(slot) > now() ? 'held' : 'play') : null),
+    /** What the slot is giving the sketch right now. */
+    value (slot) {
+      const s = slots.get(slot); const g = gestures.get(slot);
+      if (!s) return undefined;
+      if (!g || captures.has(slot) || held.get(slot) > now()) return s.fn();
+      return arrayValue(g.values, g.steps, g.smooth, clock.time, clock.bpm);
+    },
+    /** The gestures made again from their raw captures at another resolution (those that have one). */
+    resample (steps) { for (const [slot, g] of [...gestures]) if (g.raw && g.steps !== steps) { gestures.set(slot, { ...makeGesture(g.raw, { steps }), name: g.name }); tell(slot, 'set'); } },
+    /** watch((slot, gesture | null, why) => ...) -> stop watching. */
+    watch (fn) { watchers.add(fn); return () => watchers.delete(fn); },
+    clock,
+  };
+  // a turn of a slot's knob takes over from its gesture
+  midi.onEvent(ev => { if (ev.type !== 'cc' || !gestures.size) return; const slot = parm.slotOf(ev); if (slot !== undefined) parm.gesture.touch(slot); });
+
   /** The slot a controller event belongs to, or undefined. */
   parm.slotOf = ev => (ev && ev.device !== undefined ? byKey.get(keyOf({ id: ev.device }, ev.channel, ev.number)) ?? byKey.get(keyOf({ id: ev.device }, null, ev.number)) : undefined);
   parm.slots = slots;

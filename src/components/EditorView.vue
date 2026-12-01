@@ -8,7 +8,10 @@
   import examples from '../examples.json';
   import { Mutator } from '../Mutator.js';
   import { Parser } from 'acorn';
-  import { describeControls, parmSketch, renderValues, touchParm } from '../Parm.js';
+  import { describeControls, formatValue, parmSketch, touchParm } from '../Parm.js';
+  import { bakeSketch, BEATS, ingest, orphanPrelude, remembers, splitBaked, STEPS } from '../gesture.js';
+  import { bakeTakes, createRecorder, CUES, cuesInText, firstFree, ingestTakes, measure, paramText, splitTakes } from '../takes.js';
+  import { createPlay } from 'hydra-synth/extensions/play';
   import InActorPanel from './InActorPanel.vue';
   import { RandomHydra } from '../RandomHydra.js';
   import { useAppStore } from '@/stores/app';
@@ -306,7 +309,7 @@
     const s = window.parm && window.parm.slots.get(c.slot);
     if (!s) return;
     s.fn.set(v);
-    if (touch) touchParm();
+    if (touch) { touchParm(); lastTouched = c; if (window.parm && window.parm.gesture) window.parm.gesture.touch(c.slot); }
     if (parmed.value.toStage && !props.stage) stageChannel.postMessage({ type: 'parm-set', slot: c.slot, value: v, touch });
     if (c.kind !== 'arg') scheduleReeval();   // a variable's or a geometry's value is read at eval
   }
@@ -340,23 +343,224 @@
       if (evt.altKey) bakeParm(); else closeParm();
       return;
     }
-    parmNow(nextSketch.value || sketch.value, {
+    const text = nextSketch.value || sketch.value;
+    const opts = {
       label: evt.altKey ? 'digit' : 'index',
       showCode: evt.metaKey,
       toStage: evt.shiftKey || props.autoStage || props.parmsToStage,
-    });
+    };
+    // A baked block changed by hand since this page wrote it, and the page still has what it wrote:
+    // which one is meant is the person's call. (With nothing remembered the text is all there is,
+    // and the automatic ways in, Auto Parm and the dice, take the text as it stands too.)
+    const baked = splitBaked(text);
+    if (baked && baked.edited && remembers(baked.hash)) { edited.value = { text, opts }; return; }
+    parmNow(text, opts);
+  }
+  const edited = ref(null);   // { text, opts } while the hand-edit question is up
+  function answerEdited (prefer) {
+    const q = edited.value;
+    edited.value = null;
+    if (q && prefer) parmNow(q.text, { ...q.opts, prefer });
   }
 
   // Parm a sketch and run the parmed one in the monitor (and on the stage when toStage).
   // A parm already running is dropped first; the new code's parm.begin() relabels the knobs.
-  function parmNow (source, { label = 'index', showCode = false, toStage = props.autoStage || props.parmsToStage } = {}) {
+  // A sketch with baked gestures (gesture.js) is taken apart first: each baked array's place is a
+  // constant again with its gesture playing on the knob, and the editor shows the sketch without the block.
+  function parmNow (text, { label = 'index', showCode = false, toStage = props.autoStage || props.parmsToStage, prefer = 'block' } = {}) {
     if (parmed.value) dropParm();
-    const r = parmSketch(source, { label });
-    console.log(`parm: ${r.controls.length} controls\n${describeControls(r.controls)}\n${r.code}`);
-    parmed.value = { source, code: r.code, controls: r.controls, toStage };
-    if (showCode) nextSketch.value = r.code;
-    setLocalSketch(r.code, toStage);
+    const ing = ingest(text, s => parmSketch(s, { label }), { prefer });
+    // then the takes block (takes.js): each param's place is a constant again, with its takes on that knob
+    const tk = ingestTakes(ing.source, s => parmSketch(s, { label }));
+    const r = tk.taken ? tk.parmed : ing.parmed;
+    const source = tk.source;
+    // a gesture was found on a control of the sketch before the takes came out: the same constant now
+    const slotNow = (slot) => {
+      if (!tk.taken) return slot;
+      const was = ing.parmed.controls.find(k => k.slot === slot);
+      const now = was && r.controls.find(k => k.start === tk.mapPos(was.start));
+      return now ? now.slot : undefined;
+    };
+    const code = orphanPrelude(ing.orphans) + r.code;
+    console.log(`parm: ${r.controls.length} controls\n${describeControls(r.controls)}\n${code}`);
+    parmed.value = { original: text, source, code, controls: r.controls, toStage, orphans: ing.orphans };
+    gestNote.value = ing.orphans.length ? `kept as written: ${ing.orphans.map(o => 'gest.' + o.name).join(', ')}` : '';
+    if (ing.orphans.length) console.warn(`parm: baked arrays with no knob to go back on, kept as written: ${ing.orphans.map(o => 'gest.' + o.name).join(', ')}`);
+    lastTouched = null;
+    const G = gestures();
+    if (G) {
+      G.clear();
+      toStageGesture({ clear: true });
+      gestUnwatch = G.watch((slot, g, why) => {
+        if (why === 'cleared') return;
+        toStageGesture({ slot, gesture: g ? { values: g.values, steps: g.steps, smooth: g.smooth } : null });
+      });
+      for (const [slot, g] of ing.gestures) { const at = slotNow(slot); if (at !== undefined) G.set(at, g); }
+    }
+    takes.value = new Map([...tk.takes].map(([n, t]) => [n, { ...t, dur: Math.max(...t.parts.map(p => measure(p.points).dur)) }]));
+    textCues.value = cuesInText(source);
+    armed.value = armed.value === 0 ? 0 : firstFree(cuesTaken());
+    nextSketch.value = showCode ? code : source;
+    setLocalSketch(code, toStage);
     watchAssigns(r);
+    watchTouches();
+  }
+
+  // ---- gestures: a looped knob movement on a parm, baked as a Hydra array (gesture.js; the runtime is window.parm.gesture)
+  const gestBeats = ref(4);   // loop length of the next capture, in beats
+  const gestSteps = ref(8);   // array steps per beat
+  const gestNote = ref('');
+  let gestUnwatch = null;
+  let lastTouched = null;     // the control whose knob or cell moved last: what a bare g means
+  const gestures = () => (window.parm && window.parm.gesture) || null;
+  function toStageGesture (msg) {
+    if (parmed.value && parmed.value.toStage && !props.stage) stageChannel.postMessage({ type: 'parm-gesture', ...msg });
+  }
+  // g on a cell (or on the knob last turned): start a capture, or end the one running; clear takes the gesture away.
+  // With a cue armed (the strip) g records a take instead, whichever knobs move, and needs no cell.
+  function toggleGesture (c, clear = false) {
+    if (armed.value !== 0) { toggleTake(clear); return; }
+    const G = gestures();
+    if (!G || !parmed.value || !c) return;
+    if (clear) { G.set(c.slot, null); gestNote.value = ''; return; }
+    if (!c.gest) { gestNote.value = `${c.key}: no gesture here (only a plain Hydra argument can be an array)`; return; }
+    gestNote.value = '';
+    if (G.state(c.slot) === 'rec') G.stop(c.slot);
+    else G.start(c.slot, { beats: gestBeats.value, steps: gestSteps.value, int: c.curve === 'int' });
+  }
+  watch(gestSteps, steps => { const G = gestures(); if (G && parmed.value) G.resample(steps); });
+  // g with no cell focused goes to the knob last turned; never while something is being typed into
+  function gestureKey (e) {
+    if (e.code !== 'KeyG' || e.metaKey || e.ctrlKey || e.altKey || e.repeat || !parmed.value || (armed.value === 0 && !lastTouched)) return;
+    const t = e.target;
+    if (t && t.closest && (t.closest('.parm-cell') || t.closest('input, textarea, select') || t.isContentEditable)) return;
+    e.preventDefault();
+    toggleGesture(lastTouched, e.shiftKey);
+  }
+  onMounted(() => { window.addEventListener('keydown', gestureKey); window.addEventListener('keydown', cueKey, true); });
+  onBeforeUnmount(() => { window.removeEventListener('keydown', gestureKey); window.removeEventListener('keydown', cueKey, true); if (gestUnwatch) gestUnwatch(); endTake(false); stopTakes(); });
+
+  // ---- takes: knob movements recorded as played and fired by a cue, Option+digit (takes.js; baked for hyv's play library).
+  // The strip arms where the next recording goes: `loop` is the gesture above, a number a cue. g starts
+  // and ends a take; whatever live knobs move while it runs are in it. A take plays back through the
+  // knobs themselves (setKnob), so the cells, the controller and the stage all follow.
+  const takes = ref(new Map());        // cue -> { parts: [{ key, slot, points, int }], dur }
+  const textCues = ref(new Set());     // cues the sketch registers in its own text: not ours to replace
+  const armed = ref(1);                // 0: the loop; 1..10: the cue the next take goes to
+  const recording = ref(false);
+  let recorder = null; let recTimer = null; let noteTimer = null;
+  const seconds = () => performance.now() / 1000;
+  const cuesTaken = () => new Set([...takes.value.keys(), ...textCues.value]);
+  const liveControls = () => (parmed.value ? parmed.value.controls.filter(c => c.kind === 'arg') : []);
+  // a line in the bar that goes away by itself (0: stays until the next one)
+  function say (text, ms = 6000) {
+    gestNote.value = text;
+    if (noteTimer) { clearTimeout(noteTimer); noteTimer = null; }
+    if (ms && text) noteTimer = setTimeout(() => { noteTimer = null; if (gestNote.value === text) gestNote.value = ''; }, ms);
+  }
+  function arm (n, evt) {
+    if (recording.value) return;
+    if (n !== 0 && evt && evt.shiftKey) {
+      if (takes.value.delete(n)) say(`cue ${n}: cleared`);
+      return;
+    }
+    if (n !== 0 && textCues.value.has(n) && !takes.value.has(n)) { say(`cue ${n} is the sketch's own (cue(${n}, ...) in its text)`); return; }
+    armed.value = n;
+    if (n === 0) say('g on a cell records a loop on the beat grid', 4000);
+    else say(takes.value.has(n) ? `cue ${n} armed: g records over the take that is there` : `cue ${n} armed: g records`, 4000);
+  }
+  function sampleTake () {
+    if (!recorder) return;
+    const t = seconds();
+    for (const c of liveControls()) recorder.sample(t, c.key, knobValue(c));
+  }
+  function toggleTake (clear = false) {
+    if (!parmed.value) return;
+    if (clear && !recording.value) { if (takes.value.delete(armed.value)) say(`cue ${armed.value}: cleared`); return; }
+    if (recording.value) { endTake(true); return; }
+    const live = liveControls();
+    if (!live.length) { say('no live knobs in this sketch to record'); return; }
+    recorder = createRecorder();
+    recorder.start(seconds(), new Map(live.map(c => [c.key, knobValue(c)])));
+    recording.value = true;
+    recTimer = setInterval(sampleTake, 16);
+    say(`recording cue ${armed.value}: turn knobs, g ends`, 0);
+  }
+  function endTake (keep) {
+    if (!recorder) return;
+    sampleTake();
+    const take = recorder.end(seconds());
+    recorder = null; recording.value = false;
+    if (recTimer) { clearInterval(recTimer); recTimer = null; }
+    if (!keep || !parmed.value) return;
+    if (!take.parts.length) { say('nothing recorded: no knob moved'); return; }
+    const n = armed.value;
+    const byKey = new Map(parmed.value.controls.map(c => [c.key, c]));
+    const parts = take.parts.filter(p => byKey.has(p.key)).map(p => ({ ...p, slot: byKey.get(p.key).slot, int: byKey.get(p.key).curve === 'int' }));
+    const dur = Math.max(...parts.map(p => measure(p.points).dur));
+    const points = parts.reduce((sum, p) => sum + measure(p.points).count, 0);
+    takes.value.set(n, { parts, dur });
+    say(`cue ${n}: ${dur.toFixed(1)} s, ${points} points on ${parts.map(p => p.key).join(', ')} (Option+${n % 10} plays it)`, 8000);
+    armed.value = firstFree(cuesTaken(), n);
+  }
+  // Playback while parmed: one player to a knob on this window's clock, written through setKnob
+  const takePlay = createPlay({ now: seconds, warn: (...a) => console.warn('take:', ...a) });
+  const takeParams = new Map();   // slot -> param (so a second take on a knob takes over from the first)
+  let takeTimer = null;
+  function stopTakes () {
+    takePlay.reset(); takeParams.clear();
+    if (takeTimer) { clearInterval(takeTimer); takeTimer = null; }
+  }
+  function fireTake (n) {
+    const take = takes.value.get(n);
+    if (!take || !parmed.value) return false;
+    for (const part of take.parts) {
+      const c = parmed.value.controls.find(k => k.slot === part.slot);
+      if (!c) continue;
+      if (!takeParams.has(c.slot)) takeParams.set(c.slot, takePlay.param());
+      let last;
+      takePlay.play(takePlay.series(part.points), takeParams.get(c.slot), (v) => {
+        const w = part.int ? Math.round(v) : v;
+        if (w !== last) { last = w; setKnob(c, w); }
+        return w;
+      });
+    }
+    if (!takeTimer) takeTimer = setInterval(() => { takePlay.tick(); if (!takePlay.players.size) { clearInterval(takeTimer); takeTimer = null; } }, 16);
+    return true;
+  }
+  // Option+digit, by the physical key, before the editor or a Hydra in this window sees it. A take of this
+  // parm session plays here. Any other cue belongs to the sketch: a Hydra in this window hears the key
+  // itself, and the stage in its own window is told over the channel.
+  function cueKey (e) {
+    if (!e.altKey || e.ctrlKey || e.metaKey || e.repeat) return;
+    const m = /^Digit(\d)$/.exec(e.code || '');
+    if (!m) return;
+    const n = (+m[1] || 10) + (e.shiftKey ? 10 : 0);
+    if (parmed.value && takes.value.has(n)) {
+      e.preventDefault(); e.stopPropagation();
+      fireTake(n);
+      return;
+    }
+    if (!cuesInText(sketch.value).has(n)) return;
+    e.preventDefault();   // not a character for the editor
+    if (!props.stage) stageChannel.postMessage({ type: 'cue', n });
+  }
+  const cueClass = n => ({ armed: armed.value === n, filled: takes.value.has(n), theirs: textCues.value.has(n) && !takes.value.has(n), rec: recording.value && armed.value === n });
+  const cueTitle = (n) => {
+    const t = takes.value.get(n);
+    if (t) return `cue ${n}: ${t.dur.toFixed(1)} s on ${t.parts.map(p => p.key).join(', ')}. Option+${n % 10} plays it; click arms it (g records over it); Shift-click clears it`;
+    if (textCues.value.has(n)) return `cue ${n}: the sketch's own`;
+    return `cue ${n}: empty. Click arms it; g records`;
+  };
+  let touchUnlisten = null;
+  function watchTouches () {
+    if (touchUnlisten || !window.midi) return;
+    touchUnlisten = window.midi.onEvent((ev) => {
+      if (ev.type !== 'cc' || !parmed.value || !window.parm) return;
+      const slot = window.parm.slotOf(ev);
+      const c = slot !== undefined && parmed.value.controls.find(k => k.slot === slot);
+      if (c) lastTouched = c;
+    });
   }
 
   // A variable's knob (let x = 0.5 -> parm(...)()) or a geometry's (sphere(0.5), grid(3, 3)) is read
@@ -384,6 +588,9 @@
     valueOf: knobValue,
     set: (c, v) => setKnob(c, v, true),
     describe: (c) => describeControls([c]).trim(),
+    gesture: toggleGesture,
+    gestureState: (c) => { if (recorder && recorder.moved(c.key)) return 'rec'; const G = gestures(); return G ? G.state(c.slot) : null; },
+    shown: (c) => { const G = gestures(); return G ? G.value(c.slot) : undefined; },
     labels: props.parmLabels,
   } : null));
 
@@ -396,20 +603,46 @@
     setLocalSketch(text, toStage);
   }
   function dropParm () {
+    const G = gestures();
+    if (gestUnwatch) { gestUnwatch(); gestUnwatch = null; }
+    if (G) G.clear();
+    toStageGesture({ clear: true });
+    lastTouched = null; gestNote.value = '';
+    endTake(false); stopTakes();
+    takes.value = new Map(); textCues.value = new Set();
     parmed.value = null;
     if (parmUnlisten) { parmUnlisten(); parmUnlisten = null; }
   }
   // Bake: the live values become the sketch text
   function bakeParm () {
     if (!parmed.value) return;
-    const baked = renderValues(parmed.value.source, parmed.value.controls, knobValue);
-    nextSketch.value = baked;
-    releaseParm(baked);
+    const G = gestures();
+    const { source, controls, orphans } = parmed.value;
+    if (G) for (const c of controls) if (G.state(c.slot) === 'rec') G.stop(c.slot);   // a capture still running: what it has is the loop
+    const valueText = (c) => { const v = knobValue(c); return v === undefined ? undefined : formatValue(v, c.curve); };
+    // a knob with takes becomes a param the cues play into (takes.js); a take wins over a gesture on the same knob
+    endTake(true);
+    const byKey = new Map(controls.map(c => [c.key, c]));
+    const tk = bakeTakes(takes.value, key => valueText(byKey.get(key)), source);
+    const paramOf = tk ? tk.paramOf : new Map();
+    const placeText = c => (paramOf.has(c.key) ? paramText(paramOf.get(c.key), c) : valueText(c));
+    const baked = bakeSketch(source, controls, placeText, (c) => (G && !paramOf.has(c.key) ? G.get(c.slot) : undefined), orphans);
+    for (const w of baked.warnings) console.warn('bake:', w);
+    let text = baked.text;
+    if (tk) {
+      // after a takes block the sketch came in with and kept as written, so this one's cues are the later ones
+      const old = splitTakes(text);
+      text = old ? `${text.slice(0, old.end)}${tk.block}\n\n${text.slice(old.end)}` : `${tk.block}\n\n${text}`;
+    }
+    nextSketch.value = text;
+    releaseParm(text);
   }
   // Close: back to the sketch as written
   function closeParm () {
     if (!parmed.value) return;
-    releaseParm(parmed.value.source);
+    const original = parmed.value.original;   // with its baked block, if it came in with one
+    nextSketch.value = original;
+    releaseParm(original);
   }
 
   function toggleFilm (evt) {
@@ -490,7 +723,7 @@
             <IFa6SolidDiceD6 v-bind="tooltipProps" @click="mutate" />
           </template>
         </v-tooltip>
-        <v-tooltip text="Parm: constants to knobs (Shift: stage too, Alt: digit labels, Meta: show code); again: close, Alt: bake">
+        <v-tooltip text="Parm: constants to knobs (Shift: stage too, Alt: digit labels, Meta: show code); again: close, Alt: bake. Parmed: g records to what the strip has armed: a cue (a take of the knobs you turn, Option+digit plays it) or the loop (a gesture on one knob, baked as a Hydra array)">
           <template #activator="{ props: tooltipProps }">
             <IMdiKnob v-bind="tooltipProps" @click="parm" />
           </template>
@@ -530,7 +763,24 @@
       @text-changed="changed"
     />
     <Editor v-else :limit="limit" :parm="parmHooks" :text="nextSketch" @text-changed="changed" />
-    <span v-if="parmed" class="parm-actions"><button @click="bakeParm">bake</button> <button @click="closeParm">close</button></span>
+    <span v-if="parmed" class="parm-actions">
+      <span v-if="gestNote" class="parm-note">{{ gestNote }}</span>
+      <span class="cue-strip">
+        <button class="cue" :class="{ armed: armed === 0 }" title="g on a cell (or after turning a knob) records a loop on the beat grid, baked as a Hydra array" @click="arm(0)">loop</button>
+        <button v-for="n in CUES" :key="n" class="cue" :class="cueClass(n)" :title="cueTitle(n)" @click="arm(n, $event)">{{ n % 10 }}</button>
+      </span>
+      <template v-if="armed === 0">
+        <label title="Gesture loop length in beats (g on a cell records one)">beats <select v-model.number="gestBeats"><option v-for="b in BEATS" :key="b" :value="b">{{ b }}</option></select></label>
+        <label title="Array steps per beat in the baked gesture">steps <select v-model.number="gestSteps"><option v-for="n in STEPS" :key="n" :value="n">{{ n }}</option></select></label>
+      </template>
+      <button @click="bakeParm">bake</button> <button @click="closeParm">close</button>
+    </span>
+    <span v-else-if="edited" class="parm-actions">
+      <span class="parm-note">Baked gestures were edited by hand.</span>
+      <button title="Use the gestures as this page baked them; the edits go at the next bake" @click="answerEdited('memory')">overwrite</button>
+      <button title="The edited arrays are the gestures" @click="answerEdited('block')">keep edits</button>
+      <button @click="answerEdited(null)">cancel</button>
+    </span>
   </div>
   </div>
 </template>
@@ -542,7 +792,19 @@
 .editor-wrap.parmed :deep(.cm-line > span:not(.parm-cell)) { opacity: 0.55; }
 .editorview.live .editor-wrap.parmed :deep(.cm-content) { color: rgba(255, 255, 255, 0.6); }
 .parm-actions { position: absolute; top: 2px; right: 6px; z-index: 6; font: 12px monospace; }   /* above the live editor (5), or CodeMirror takes the clicks */
+.parm-actions label { background: #333; color: #ddd; padding: 0 4px; margin-left: 4px; }
+.parm-actions select { font: inherit; color: #ddd; background: #333; border: 1px solid #666; }
+.parm-note { background: #333; color: #fc6; padding: 0 6px; }
 .parm-actions button { font: inherit; background: #333; color: #ddd; border: 1px solid #666; padding: 0 6px; margin-left: 4px; }
+/* the cue strip: where the next recording goes (armed), what is there (filled; theirs = the sketch's own) */
+.cue-strip { margin-left: 4px; }
+.parm-actions .cue-strip button.cue { margin-left: 1px; padding: 0 5px; color: #888; border-color: #555; }
+.parm-actions .cue-strip button.cue.filled { color: #111; background: #6cf; border-color: #6cf; }
+.parm-actions .cue-strip button.cue.theirs { color: #6cf; border-style: dashed; }
+.parm-actions .cue-strip button.cue.armed { box-shadow: 0 0 0 2px #fc6; color: #fff; }
+.parm-actions .cue-strip button.cue.filled.armed { color: #111; box-shadow: 0 0 0 2px #f93; }   /* a take is there: g records over it */
+.parm-actions .cue-strip button.cue.rec { background: #f33; border-color: #f33; color: #fff; animation: cue-rec 0.8s steps(2) infinite; }
+@keyframes cue-rec { 50% { opacity: 0.45; } }
 /* On the stage: the icon row on a dark strip at the top left, the live editor filling the rest of the picture */
 .editorview.live { position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column; }
 .editorview.live > table { background: rgba(0, 0, 0, 0.55); color: #fff; width: fit-content; border-radius: 0 0 6px 0; }

@@ -345,6 +345,15 @@
       const s = window.parm && window.parm.slots.get(slot);
       if (s) s.fn.set(value);
       if (touch) touchParm();   // a drag on a cell over there: InAct here holds the sketch for it
+      if (touch && window.parm && window.parm.gesture) window.parm.gesture.touch(slot);   // and a gesture on it steps back
+    } else if (type === 'parm-gesture') {
+      // The editor's parm has a gesture on a slot (captured there, or read back from a baked sketch): play it here too
+      const G = window.parm && window.parm.gesture;
+      if (G) { if (event.data.clear) G.clear(); else G.set(slot, event.data.gesture || null); }
+    } else if (type === 'cue') {
+      // Option+digit in the editor's window: the sketch playing here has that cue (hyv's play library)
+      const lib = hydraRenderer && (hydraRenderer as any).playLib;
+      if (lib) lib.press(event.data.n);
     }
   };
 

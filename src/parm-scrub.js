@@ -14,6 +14,10 @@
  * so a doc that is not that text (the parmed code shown, a new sketch) gets no cells.
  * `valueOf(control)` -> number | undefined, `set(control, value)`, `describe(control)` -> tip text,
  * `labels` false hides the key in each cell (the value alone; the tip still names it).
+ * Gestures (gesture.js), all optional: `gesture(control, clear)` is the g key on a focused cell
+ * (start or stop a capture; Shift-g takes the gesture away), `gestureState(control)` -> 'rec' |
+ * 'play' | 'held' | null marks the cell, `shown(control)` -> the value to show when it is not
+ * the knob's own (a gesture playing).
  */
 import { Decoration, EditorView, ViewPlugin, WidgetType } from '@codemirror/view';
 import { Prec, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state';
@@ -46,13 +50,14 @@ class CellWidget extends WidgetType {
   toDOM () {
     const c = this.control; const hooks = this.hooks;
     const cell = document.createElement('span'); cell.className = 'parm-cell'; cell.tabIndex = 0;
-    cell.title = (hooks.describe ? hooks.describe(c) + '\n' : '') + 'drag up/down or wheel turns it, shift = fine, arrows once focused';
+    cell.title = (hooks.describe ? hooks.describe(c) + '\n' : '') + 'drag up/down or wheel turns it, shift = fine, arrows once focused'
+      + (hooks.gesture && c.gest ? '\ng: record a looped gesture (g again ends it early), shift-g: remove it' : '');
     const key = document.createElement('span'); key.className = 'parm-key'; key.textContent = c.key;
     const val = document.createElement('span'); val.className = 'parm-val';
     const bar = document.createElement('i'); bar.className = 'parm-bar'; const fill = document.createElement('b'); bar.appendChild(fill);
     if (hooks.labels !== false) cell.appendChild(key);
     cell.appendChild(val); cell.appendChild(bar);
-    this.dom = cell; this.val = val; this.fill = fill; this.shown = undefined;
+    this.dom = cell; this.val = val; this.fill = fill; this.shown = undefined; this.state = undefined;
     cell.parmWidget = this; // the tick refreshes what is on screen: CodeMirror keeps this DOM for an equal widget built later
     const turn = (steps, fine) => {
       const v = hooks.valueOf(c);
@@ -77,6 +82,12 @@ class CellWidget extends WidgetType {
     cell.addEventListener('pointerup', end); cell.addEventListener('pointercancel', end);
     cell.addEventListener('wheel', e => { e.preventDefault(); e.stopPropagation(); turn(e.deltaY < 0 ? 1 : -1, e.shiftKey); }, { passive: false });
     cell.addEventListener('keydown', e => {
+      // by code, not key: the same key on any layout, and never a character for the editor
+      if (e.code === 'KeyG' && !e.metaKey && !e.ctrlKey && !e.altKey && hooks.gesture) {
+        e.preventDefault(); e.stopPropagation();
+        if (!e.repeat) hooks.gesture(c, e.shiftKey);
+        return;
+      }
       if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
       e.preventDefault(); e.stopPropagation();
       turn(e.key === 'ArrowUp' ? 1 : -1, e.shiftKey);
@@ -89,7 +100,14 @@ class CellWidget extends WidgetType {
   /** Write the live value into the cell (the plugin's tick, and after a turn). */
   refresh () {
     if (!this.dom) return;
-    const v = this.hooks.valueOf(this.control);
+    const state = this.hooks.gestureState ? this.hooks.gestureState(this.control) : null;
+    if (state !== this.state) {
+      this.state = state;
+      this.dom.classList.toggle('parm-rec', state === 'rec');
+      this.dom.classList.toggle('parm-gest', state === 'play' || state === 'held');
+    }
+    const live = state && this.hooks.shown ? this.hooks.shown(this.control) : undefined;
+    const v = live !== undefined ? live : this.hooks.valueOf(this.control);
     const text = v === undefined ? '--' : formatValue(v, this.control.curve);
     if (text !== this.shown) { this.shown = text; this.val.textContent = text; }
     this.fill.style.width = v === undefined ? '0' : `${Math.round(positionOf(this.control, v) * 100)}%`;
@@ -140,6 +158,10 @@ const theme = EditorView.baseTheme({
   '&light .parm-cell': { background: 'rgba(255, 200, 80, 0.22)', color: '#222' },
   '&dark .parm-cell': { background: 'rgba(255, 220, 120, 0.16)', color: '#fff' },
   '.parm-cell:focus, .parm-cell.parm-active': { boxShadow: '0 0 0 1px #fc6' },
+  '.parm-cell.parm-rec': { boxShadow: '0 0 0 2px #f33', background: 'rgba(255, 60, 60, 0.3)' },
+  '.parm-cell.parm-gest': { boxShadow: '0 0 0 1px #6cf' },
+  '.parm-cell.parm-gest .parm-bar > b': { background: '#6cf' },
+  '.parm-cell.parm-gest::after': { content: '"\u21bb"', fontSize: '0.75em', marginLeft: '3px', color: '#6cf' },
   '.parm-key': { fontSize: '0.75em', opacity: '0.8', marginRight: '4px' },
   '&light .parm-key': { color: '#a50' },
   '&dark .parm-key': { color: '#fd6' },
