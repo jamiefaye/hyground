@@ -1038,7 +1038,7 @@
           <button :disabled="!graphSel" title="Keep only the selected stretch of time, in every knob" @click="graphCrop">crop</button>
           <button :disabled="!undoN || recording" title="Undo the last change to the takes" @click="undoTakes">undo</button>
           <button :disabled="!redoN || recording" title="Redo" @click="redoTakes">redo</button>
-          <span class="take-graph-hint">drag: select (ruler = every knob) · drag a strip's bar: slide it · drag the take's ends: trim</span>
+          <span class="take-graph-hint">drag: select (ruler = every knob) · drag a point: move it · drag up or down in a selection: raise or lower it · drag a strip's bar: slide it · drag the take's ends: trim</span>
         </span>
       </div>
       <div ref="graphEl" />
