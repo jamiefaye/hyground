@@ -507,6 +507,8 @@
   const graphEl = ref(null);
   let timeline = null; let headRaf = 0; let drawnCue = 0;
   const graphSel = ref(null);          // the timeline's selection, for the header's buttons
+  const graphTool = ref('select');     // 'draw': a plain drag in a strip is the brush (Option+drag is the other of the two)
+  function toggleBrush () { graphTool.value = graphTool.value === 'draw' ? 'select' : 'draw'; if (timeline) timeline.setTool(graphTool.value); }
   const graphDelete = () => { if (timeline) timeline.deleteSelection(); };
   const graphCrop = () => { if (timeline) timeline.cropToSelection(); };
   // An edit made in the graph: the timeline has worked out the new strips; they become the take, through the undo
@@ -536,7 +538,7 @@
     nextTick(() => {
       if (!graphEl.value || !graphOpen.value) return;
       const fresh = !timeline;
-      if (!timeline) timeline = createTimeline(graphEl.value, { onEdit: graphEdit, onSelection: (sl) => { graphSel.value = sl; } });
+      if (!timeline) timeline = createTimeline(graphEl.value, { onEdit: graphEdit, onSelection: (sl) => { graphSel.value = sl; }, tool: graphTool.value });
       window.hygGraph = timeline;   // the graph last drawn, for the console and for tests
       // the same cue again (an edit, an undo): the zoom and scroll stay where they are
       timeline.setTracks(graphTracks(), { fit: fresh || drawnCue !== shownCue.value });
@@ -1034,11 +1036,12 @@
         <button v-if="!graphRoot" :title="graphAt === 'top' ? 'Move the graph to the bottom' : 'Move the graph up under the bar'" @click="flipGraph">{{ graphAt === 'top' ? 'to bottom' : 'to top' }}</button>
         <button :title="graphRoot ? 'Back into the editor' : 'The graph in a window of its own'" @click="detachGraph">{{ graphRoot ? 'attach' : 'detach' }}</button>
         <span class="take-graph-edit">
+          <button :class="{ on: graphTool === 'draw' }" title="The brush: a drag in a strip draws the curve, replacing what was under the stroke. Off: a drag selects, and Option+drag draws" @click="toggleBrush">draw</button>
           <button :disabled="!graphSel" :title="graphSel && graphSel.ids ? 'Flatten the selected stretch of this knob: its value holds across it, the other knobs stay in step (Delete)' : 'Cut the selected time out of every knob: what follows moves up (Delete)'" @click="graphDelete">{{ graphSel && graphSel.ids ? 'flatten' : 'cut out' }}</button>
           <button :disabled="!graphSel" title="Keep only the selected stretch of time, in every knob" @click="graphCrop">crop</button>
           <button :disabled="!undoN || recording" title="Undo the last change to the takes" @click="undoTakes">undo</button>
           <button :disabled="!redoN || recording" title="Redo" @click="redoTakes">redo</button>
-          <span class="take-graph-hint">drag: select (ruler = every knob) · drag a point: move it · drag up or down in a selection: raise or lower it · drag a strip's bar: slide it · drag the take's ends: trim</span>
+          <span class="take-graph-hint">drag: select (ruler = every knob) · Option+drag: draw · drag a point: move it · drag up or down in a selection: raise or lower it · drag a strip's bar: slide it · drag the take's ends: trim</span>
         </span>
       </div>
       <div ref="graphEl" />
@@ -1112,6 +1115,7 @@
 .take-graph { background: #1c1c1c; border-top: 1px solid #555; position: relative; z-index: 6; }
 .take-graph-head { font: 12px monospace; color: #ddd; background: #333; padding: 2px 8px; height: 20px; }
 .take-graph-head button { font: inherit; background: #333; color: #aaa; border: 1px solid #666; padding: 0 6px; margin-left: 8px; }
+.take-graph-head button.on { background: #6cf; border-color: #6cf; color: #111; }
 .take-graph-head button:disabled { color: #555; border-color: #444; }
 .take-graph-edit { margin-left: 16px; }
 .take-graph-edit button { margin-left: 2px; }
