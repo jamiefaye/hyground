@@ -77,6 +77,8 @@ export default defineConfig({
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
+      // the timeline of time series strips (~/hydrastuff/strips): its own folder, no package install
+      'strips': fileURLToPath(new URL('../strips/src/index.js', import.meta.url)),
     },
     extensions: [
       '.js',

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 
-  import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+  import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
   import Hyground from './Hyground.vue';
   import Hydra from './Hydra.vue';
   import Editor from './Editor.vue';
@@ -10,6 +10,8 @@
   import { Parser } from 'acorn';
   import { describeControls, formatValue, parmSketch, touchParm } from '../Parm.js';
   import { bakeSketch, BEATS, ingest, orphanPrelude, remembers, splitBaked, STEPS } from '../gesture.js';
+  import { portal } from 'hydra-synth/src/lib/windows.js';
+  import { createTimeline, fromPairs, toPairs, trim } from 'strips';
   import { bakeTakes, createRecorder, CUES, cuesInText, firstFree, ingestTakes, measure, paramText, splitTakes } from '../takes.js';
   import { createPlay } from 'hydra-synth/extensions/play';
   import InActorPanel from './InActorPanel.vue';
@@ -299,6 +301,7 @@
     if (c.curve === 'int') v = Math.max(1, Math.round(v));
     else if (c.curve === 'log') v = Math.max(v, c.min);   // a log knob has no zero
     console.log(`dice: ${c.label} ${c.value} -> ${v}`);
+    handOn(c);
     setKnob(c, v);
   }
 
@@ -393,6 +396,7 @@
       toStageGesture({ clear: true });
       gestUnwatch = G.watch((slot, g, why) => {
         if (why === 'cleared') return;
+        if (why === 'captured') unbaked.value.add('a loop');
         toStageGesture({ slot, gesture: g ? { values: g.values, steps: g.steps, smooth: g.smooth } : null });
       });
       for (const [slot, g] of ing.gestures) { const at = slotNow(slot); if (at !== undefined) G.set(at, g); }
@@ -400,6 +404,11 @@
     takes.value = new Map([...tk.takes].map(([n, t]) => [n, { ...t, dur: Math.max(...t.parts.map(p => measure(p.points).dur)) }]));
     textCues.value = cuesInText(source);
     armed.value = armed.value === 0 ? 0 : firstFree(cuesTaken());
+    unbaked.value = new Set(); clearUndo();
+    shownCue.value = [...takes.value.keys()].sort((a, b) => a - b)[0] || 0;
+    drawGraph();
+    if (stash && stash.original !== text) stash = null;
+    reprieve.value = stash;
     nextSketch.value = showCode ? code : source;
     setLocalSketch(code, toStage);
     watchAssigns(r);
@@ -438,7 +447,7 @@
     toggleGesture(lastTouched, e.shiftKey);
   }
   onMounted(() => { window.addEventListener('keydown', gestureKey); window.addEventListener('keydown', cueKey, true); });
-  onBeforeUnmount(() => { window.removeEventListener('keydown', gestureKey); window.removeEventListener('keydown', cueKey, true); if (gestUnwatch) gestUnwatch(); endTake(false); stopTakes(); });
+  onBeforeUnmount(() => { window.removeEventListener('keydown', gestureKey); window.removeEventListener('keydown', cueKey, true); if (gestUnwatch) gestUnwatch(); endTake(false); stopTakes(); closeGraph(); if (graphPortal) graphPortal.close(); });
 
   // ---- takes: knob movements recorded as played and fired by a cue, Option+digit (takes.js; baked for hyv's play library).
   // The strip arms where the next recording goes: `loop` is the gesture above, a number a cue. g starts
@@ -448,6 +457,199 @@
   const textCues = ref(new Set());     // cues the sketch registers in its own text: not ours to replace
   const armed = ref(1);                // 0: the loop; 1..10: the cue the next take goes to
   const recording = ref(false);
+  // What was recorded (or cleared) since the parm began and is not in the sketch text: close throws it
+  // away, so bake lights up while there is any and the reprieve keeps it.
+  const unbaked = ref(new Set());
+  const unbakedText = computed(() => [...unbaked.value].join(', '));
+  const parmTip = computed(() => (parmed.value
+    ? 'Close parm, back to the sketch as written (Alt: bake the knobs, takes and loops into it)'
+    : 'Parm: constants to knobs (Shift: stage too, Alt: digit labels, Meta: show code)'));
+  // The reprieve: a parm that ended with work not baked is kept (one, the last), and parming the same
+  // text again offers it back: the takes, the loops and where the knobs stood.
+  let stash = null;                    // { original, what: Set, takes: Map, loops: Map(key -> gesture), knobs: Map(key -> value) }
+  const reprieve = ref(null);          // the stash while the offer is up
+  function stashParm () {
+    if (!parmed.value || !unbaked.value.size) return;
+    const G = gestures();
+    const loops = new Map(); const knobs = new Map();
+    for (const c of parmed.value.controls) {
+      const g = G && G.get(c.slot); if (g) loops.set(c.key, g);
+      const v = knobValue(c); if (v !== undefined) knobs.set(c.key, v);
+    }
+    stash = { original: parmed.value.original, what: new Set(unbaked.value), takes: new Map(takes.value), loops, knobs };
+  }
+  function forgetStash () { stash = null; reprieve.value = null; }
+  function bringBack () {
+    const st = reprieve.value;
+    reprieve.value = null;
+    if (!st || !parmed.value) return;
+    const byKey = new Map(parmed.value.controls.map(c => [c.key, c]));
+    const G = gestures();
+    for (const [key, v] of st.knobs) if (byKey.has(key)) setKnob(byKey.get(key), v);
+    if (G) for (const [key, g] of st.loops) if (byKey.has(key)) G.set(byKey.get(key).slot, g);
+    const back = new Map();
+    for (const [n, t] of st.takes) {
+      const parts = t.parts.filter(q => byKey.has(q.key)).map(q => ({ ...q, slot: byKey.get(q.key).slot }));
+      if (parts.length) back.set(n, { ...t, parts });
+    }
+    pushUndo();
+    takes.value = back;
+    drawGraph();
+    unbaked.value = new Set(st.what);
+    armed.value = armed.value === 0 ? 0 : firstFree(cuesTaken());
+    stash = null;
+    say(`back: ${[...st.what].join(', ')} (not baked yet)`);
+  }
+  // ---- the graph: one cue's take as strips on a timeline (~/hydrastuff/strips), under the editor.
+  // It shows the cue last recorded, fired or clicked; the playhead runs when that cue is fired.
+  const graphOpen = ref(false);
+  const shownCue = ref(0);             // 0: none yet
+  const graphEl = ref(null);
+  let timeline = null; let headRaf = 0; let drawnCue = 0;
+  const graphSel = ref(null);          // the timeline's selection, for the header's buttons
+  const graphDelete = () => { if (timeline) timeline.deleteSelection(); };
+  const graphCrop = () => { if (timeline) timeline.cropToSelection(); };
+  // An edit made in the graph: the timeline has worked out the new strips; they become the take, through the undo
+  function graphEdit ({ label, tracks }) {
+    const n = shownCue.value; const take = takes.value.get(n);
+    if (!take || !parmed.value || recording.value) { drawGraph(); return; }
+    const byId = new Map(tracks.map(tr => [tr.id, tr]));
+    const parts = take.parts.map(p => ({ ...p, points: toPairs((byId.get(p.key) || { points: [] }).points) })).filter(p => p.points.length >= 2);
+    pushUndo();
+    stopTakes();
+    if (parts.length) { takes.value.set(n, { parts, dur: Math.max(...parts.map(p => measure(p.points).dur)) }); noteTake(n); } else { takes.value.delete(n); noteTake(n, true); }
+    takeLog(`cue ${n}: ${label}; ${parts.length ? describeTake({ parts }) : 'nothing left'}`);
+    say(`cue ${n}: ${label} (undo takes it back)`);
+    drawGraph();
+  }
+  function graphTracks () {
+    const take = takes.value.get(shownCue.value);
+    if (!take || !parmed.value) return [];
+    const byKey = new Map(parmed.value.controls.map(c => [c.key, c]));
+    return take.parts.map((part) => {
+      const c = byKey.get(part.key);
+      return { id: part.key, label: c && c.arg ? `${part.key} ${c.arg}` : part.key, points: fromPairs(part.points), int: part.int, min: c && c.min, max: c && c.max };
+    });
+  }
+  function drawGraph () {
+    if (!graphOpen.value || !parmed.value) { closeGraph(); return; }
+    nextTick(() => {
+      if (!graphEl.value || !graphOpen.value) return;
+      const fresh = !timeline;
+      if (!timeline) timeline = createTimeline(graphEl.value, { onEdit: graphEdit, onSelection: (sl) => { graphSel.value = sl; } });
+      window.hygGraph = timeline;   // the graph last drawn, for the console and for tests
+      // the same cue again (an edit, an undo): the zoom and scroll stay where they are
+      timeline.setTracks(graphTracks(), { fit: fresh || drawnCue !== shownCue.value });
+      drawnCue = shownCue.value;
+    });
+  }
+  function closeGraph () {
+    if (headRaf && timeline) { try { timeline.window.cancelAnimationFrame(headRaf); } catch (e) { /* its window has gone */ } }
+    headRaf = 0;
+    if (timeline) { timeline.destroy(); timeline = null; }
+    graphSel.value = null;
+  }
+  function showCue (n) {
+    if (!takes.value.has(n)) return;
+    const same = shownCue.value === n;
+    shownCue.value = n;
+    if (same) drawGraph();   // the same cue recorded over: the watch below would not see a change
+  }
+  function runPlayhead (n) {
+    if (!timeline || shownCue.value !== n) return;
+    const take = takes.value.get(n); const from = seconds();
+    const w = timeline.window;   // the graph's own window: a popup keeps its frames when this page is covered
+    if (headRaf) { w.cancelAnimationFrame(headRaf); headRaf = 0; }   // fired again while it runs: from the top
+    const step = () => {
+      headRaf = 0;
+      if (!timeline) return;
+      const t = seconds() - from;
+      if (!take || t > take.dur) { timeline.setPlayhead(null); return; }
+      timeline.setPlayhead(t);
+      headRaf = w.requestAnimationFrame(step);
+    };
+    step();
+  }
+  watch([graphOpen, shownCue], drawGraph);
+  // where the graph sits: right under the bar, or at the foot of the window; remembered
+  const graphAt = ref(localStorage.getItem('hyg.graphAt') === 'bottom' ? 'bottom' : 'top');
+  // Detached: the graph in a window of its own (hyv's portal: a popup, or a box over the page when
+  // popups are blocked; keys come back to this page, so g and Option+digit still work from there).
+  // The timeline is made again on each move, since it runs on the frames of the window it is in.
+  const graphRoot = ref(null);
+  let graphPortal = null;
+  async function detachGraph () {
+    if (graphPortal && !graphPortal.closed) { graphPortal.close(); return; }
+    const p = await portal('hyg-cue-graph', { role: 'panel', title: 'Cue graph', width: 1000, height: 240, boxStyle: 'position: fixed; left: 8px; right: 8px; bottom: 8px; z-index: 1500; background: #1c1c1c; border: 1px solid #555; box-sizing: border-box;' });
+    if (!p) return;
+    graphPortal = p;
+    // A window of its own never scrolls: a scrollbar that comes and goes as the window is dragged
+    // shorter than the strips takes its width off the graph and gives it back, and the graph jumps.
+    // (The stylesheets copied in include Vuetify's `html { overflow-y: scroll }`.)
+    if (!p.boxed) {
+      p.document.documentElement.style.overflow = 'hidden';
+      Object.assign(p.document.body.style, { overflow: 'hidden', margin: '0' });
+    }
+    p.onClose(() => { graphPortal = null; closeGraph(); graphRoot.value = null; drawGraph(); });
+    closeGraph();
+    graphRoot.value = p.root;
+    drawGraph();
+  }
+  function flipGraph () {
+    graphAt.value = graphAt.value === 'top' ? 'bottom' : 'top';
+    try { localStorage.setItem('hyg.graphAt', graphAt.value); } catch (e) { /* private mode: not remembered */ }
+  }
+  function toggleGraph () {
+    graphOpen.value = !graphOpen.value;
+    if (!graphOpen.value && graphPortal) graphPortal.close();
+    if (graphOpen.value && !takes.value.has(shownCue.value)) shownCue.value = takes.value.has(armed.value) ? armed.value : ([...takes.value.keys()].sort((a, b) => a - b)[0] || 0);
+  }
+  // ---- undo for the takes: every change to them (a recording, a clear, a bring back) can be stepped
+  // back and forward again. Takes are replaced, never changed in place, so a snapshot is the map itself.
+  const undoStack = []; const redoStack = [];
+  const undoN = ref(0); const redoN = ref(0);
+  const snapshot = () => ({ takes: new Map(takes.value), unbaked: new Set(unbaked.value), armed: armed.value });
+  const countStacks = () => { undoN.value = undoStack.length; redoN.value = redoStack.length; };
+  function pushUndo () {
+    undoStack.push(snapshot()); if (undoStack.length > 50) undoStack.shift();
+    redoStack.length = 0; countStacks();
+  }
+  function clearUndo () { undoStack.length = 0; redoStack.length = 0; countStacks(); }
+  function stepUndo (from, to, word) {
+    if (recording.value || !from.length || !parmed.value) return;
+    to.push(snapshot());
+    const sn = from.pop();
+    stopTakes();
+    takes.value = sn.takes; unbaked.value = sn.unbaked; armed.value = sn.armed;
+    if (!takes.value.has(shownCue.value)) shownCue.value = takes.value.has(armed.value) ? armed.value : ([...takes.value.keys()].sort((a, b) => a - b)[0] || 0);
+    countStacks(); drawGraph();
+    takeLog(`${word}: ${[...takes.value].map(([n, t]) => `cue ${n} (${describeTake(t)})`).join('; ') || 'no takes'}`);
+    say(`${word}: ${takes.value.size ? 'cues ' + [...takes.value.keys()].sort((a, b) => a - b).join(', ') : 'no takes'}`, 4000);
+  }
+  const undoTakes = () => stepUndo(undoStack, redoStack, 'undo');
+  const redoTakes = () => stepUndo(redoStack, undoStack, 'redo');
+
+  // ---- the buttons beside the strip: rec is g; run and clear act on the cue they name, which is the
+  // armed one when it has a take, else the one last recorded, run or clicked
+  const targetCue = computed(() => (takes.value.has(armed.value) ? armed.value : takes.value.has(shownCue.value) ? shownCue.value : 0));
+  function recButton () {
+    if (armed.value === 0 && !lastTouched) { say('turn a knob first: the loop records the knob last touched', 4000); return; }
+    toggleGesture(lastTouched, false);
+  }
+  function clearCue () {
+    const n = targetCue.value;
+    if (!n || recording.value) return;
+    pushUndo();
+    takes.value.delete(n); noteTake(n, true);
+    say(`cue ${n}: cleared (undo brings it back)`);
+  }
+  function noteTake (n, cleared) {
+    if (cleared && n === shownCue.value) drawGraph();
+    if (cleared) takeLog(`cue ${n}: cleared`);
+    const had = unbaked.value.delete(`cue ${n}`);
+    if (!cleared) unbaked.value.add(`cue ${n}`);
+    else if (!had) unbaked.value.add(`cue ${n} cleared`);
+  }
   let recorder = null; let recTimer = null; let noteTimer = null;
   const seconds = () => performance.now() / 1000;
   const cuesTaken = () => new Set([...takes.value.keys(), ...textCues.value]);
@@ -461,30 +663,63 @@
   function arm (n, evt) {
     if (recording.value) return;
     if (n !== 0 && evt && evt.shiftKey) {
-      if (takes.value.delete(n)) say(`cue ${n}: cleared`);
+      if (takes.value.has(n)) { pushUndo(); takes.value.delete(n); noteTake(n, true); say(`cue ${n}: cleared (undo brings it back)`); }
       return;
     }
     if (n !== 0 && textCues.value.has(n) && !takes.value.has(n)) { say(`cue ${n} is the sketch's own (cue(${n}, ...) in its text)`); return; }
     armed.value = n;
+    showCue(n);
     if (n === 0) say('g on a cell records a loop on the beat grid', 4000);
-    else say(takes.value.has(n) ? `cue ${n} armed: g records over the take that is there` : `cue ${n} armed: g records`, 4000);
+    else say(takes.value.has(n) ? `cue ${n} armed: g adds to the take that is there (clear it first to start again)` : `cue ${n} armed: g records`, 4000);
   }
   function sampleTake () {
     if (!recorder) return;
     const t = seconds();
-    for (const c of liveControls()) recorder.sample(t, c.key, knobValue(c));
+    for (const c of liveControls()) {
+      const v = knobValue(c);
+      if (dub && dub.players.has(c.slot)) {
+        if (v === dub.wrote.get(c.slot)) continue;   // where the old take put it: not a hand
+        handOn(c);                                   // moved by something with no event of its own
+      }
+      recorder.sample(t, c.key, v);
+    }
+  }
+  // Overdub: recording onto a cue that has a take plays that take while it records. A knob the old
+  // take is playing belongs to the old take until a hand comes on it (a controller, a drag on its
+  // cell, the dice); from then on it is the hand's for the rest of the pass and is recorded.
+  // what the takes do, in the console (the bar's notes go by quickly): prefix `take:`
+  const takeLog = (...a) => console.log('take:', ...a);
+  const sinceRec = () => (recorder ? `${(seconds() - recStart).toFixed(2)} s` : '');
+  let recStart = 0;
+  const describeTake = t => t.parts.map(p => `${p.key} ${measure(p.points).count} pts ${measure(p.points).dur.toFixed(2)} s`).join(', ');
+  let dub = null;   // { n, old, players: Map(slot -> player), wrote: Map(slot -> value read back after the take's last write) }
+  function handOn (c) {
+    if (!dub || !c) return;
+    const p = dub.players.get(c.slot);
+    if (!p) return;
+    try { p.stop(); } catch (e) { /* already ended */ }
+    dub.players.delete(c.slot);
+    takeLog(`cue ${dub.n}: hand on ${c.key} at ${sinceRec()}, the old take lets go of it`);
   }
   function toggleTake (clear = false) {
     if (!parmed.value) return;
-    if (clear && !recording.value) { if (takes.value.delete(armed.value)) say(`cue ${armed.value}: cleared`); return; }
+    if (clear && !recording.value) { if (takes.value.has(armed.value)) { pushUndo(); takes.value.delete(armed.value); noteTake(armed.value, true); say(`cue ${armed.value}: cleared (undo brings it back)`); } return; }
     if (recording.value) { endTake(true); return; }
     const live = liveControls();
     if (!live.length) { say('no live knobs in this sketch to record'); return; }
+    const old = takes.value.get(armed.value);
+    stopTakes();
     recorder = createRecorder();
-    recorder.start(seconds(), new Map(live.map(c => [c.key, knobValue(c)])));
+    recStart = seconds();
+    recorder.start(recStart, new Map(live.map(c => [c.key, knobValue(c)])));
     recording.value = true;
+    takeLog(old ? `cue ${armed.value}: overdub starts over ${describeTake(old)}` : `cue ${armed.value}: recording starts (${live.length} live knobs)`);
+    if (old) {
+      dub = { n: armed.value, old, players: new Map(), wrote: new Map(live.map(c => [c.slot, knobValue(c)])) };
+      fireTake(armed.value, dub);
+    }
     recTimer = setInterval(sampleTake, 16);
-    say(`recording cue ${armed.value}: turn knobs, g ends`, 0);
+    say(old ? `adding to cue ${armed.value}: it plays, turn knobs to add or redo them, g ends` : `recording cue ${armed.value}: turn knobs, g ends`, 0);
   }
   function endTake (keep) {
     if (!recorder) return;
@@ -492,16 +727,38 @@
     const take = recorder.end(seconds());
     recorder = null; recording.value = false;
     if (recTimer) { clearInterval(recTimer); recTimer = null; }
+    const over = dub; dub = null;
+    if (over) stopTakes();
     if (!keep || !parmed.value) return;
-    if (!take.parts.length) { say('nothing recorded: no knob moved'); return; }
+    if (!take.parts.length) { takeLog('ended: no knob moved'); say(over ? `cue ${over.n}: nothing added, no knob moved` : 'nothing recorded: no knob moved'); return; }
     const n = armed.value;
     const byKey = new Map(parmed.value.controls.map(c => [c.key, c]));
-    const parts = take.parts.filter(p => byKey.has(p.key)).map(p => ({ ...p, slot: byKey.get(p.key).slot, int: byKey.get(p.key).curve === 'int' }));
+    let parts = take.parts.filter(p => byKey.has(p.key)).map(p => ({ ...p, slot: byKey.get(p.key).slot, int: byKey.get(p.key).curve === 'int' }));
+    let added = '';
+    if (over && over.n === n) {
+      // the old take's knobs stay; a knob the hand took keeps its old movement up to the touch and has the new from there
+      const fresh = new Map(parts.map(p => [p.key, p]));
+      const redone = []; const kept = over.old.parts.map((o) => {
+        const p = fresh.get(o.key);
+        if (!p) return o;
+        fresh.delete(o.key); redone.push(o.key);
+        const touch = p.points.length > 2 ? p.points[2] : 0;
+        const before = trim(fromPairs(o.points), 0, touch).filter(q => q.t < touch);
+        return { ...p, points: toPairs([...before, ...fromPairs(p.points).slice(1)]) };
+      });
+      added = [fresh.size ? `added ${[...fresh.keys()].join(', ')}` : '', redone.length ? `redid ${redone.join(', ')}` : ''].filter(Boolean).join('; ');
+      parts = [...kept, ...fresh.values()];
+    }
     const dur = Math.max(...parts.map(p => measure(p.points).dur));
     const points = parts.reduce((sum, p) => sum + measure(p.points).count, 0);
+    pushUndo();
     takes.value.set(n, { parts, dur });
-    say(`cue ${n}: ${dur.toFixed(1)} s, ${points} points on ${parts.map(p => p.key).join(', ')} (Option+${n % 10} plays it)`, 8000);
-    armed.value = firstFree(cuesTaken(), n);
+    takeLog(`cue ${n}: ${added || 'recorded'}; ${describeTake({ parts })}`);
+    reprieve.value = null;
+    noteTake(n);
+    showCue(n);
+    say(added ? `cue ${n}: ${added}; now ${dur.toFixed(1)} s on ${parts.map(p => p.key).join(', ')} (undo takes it back)` : `cue ${n}: ${dur.toFixed(1)} s, ${points} points on ${parts.map(p => p.key).join(', ')} (Option+${n % 10} plays it)`, 8000);
+    if (!added) armed.value = firstFree(cuesTaken(), n);   // after an overdub the cue stays armed: another pass adds more
   }
   // Playback while parmed: one player to a knob on this window's clock, written through setKnob
   const takePlay = createPlay({ now: seconds, warn: (...a) => console.warn('take:', ...a) });
@@ -511,7 +768,7 @@
     takePlay.reset(); takeParams.clear();
     if (takeTimer) { clearInterval(takeTimer); takeTimer = null; }
   }
-  function fireTake (n) {
+  function fireTake (n, into = null) {
     const take = takes.value.get(n);
     if (!take || !parmed.value) return false;
     for (const part of take.parts) {
@@ -519,12 +776,16 @@
       if (!c) continue;
       if (!takeParams.has(c.slot)) takeParams.set(c.slot, takePlay.param());
       let last;
-      takePlay.play(takePlay.series(part.points), takeParams.get(c.slot), (v) => {
+      const player = takePlay.play(takePlay.series(part.points), takeParams.get(c.slot), (v) => {
         const w = part.int ? Math.round(v) : v;
-        if (w !== last) { last = w; setKnob(c, w); }
+        if (w !== last) { last = w; setKnob(c, w); if (into) into.wrote.set(c.slot, knobValue(c)); }
         return w;
       });
+      if (into) into.players.set(c.slot, player);
     }
+    if (!into) takeLog(`cue ${n}: run (${describeTake(take)})`);
+    showCue(n);
+    nextTick(() => nextTick(() => runPlayhead(n)));
     if (!takeTimer) takeTimer = setInterval(() => { takePlay.tick(); if (!takePlay.players.size) { clearInterval(takeTimer); takeTimer = null; } }, 16);
     return true;
   }
@@ -546,10 +807,16 @@
     if (!props.stage) stageChannel.postMessage({ type: 'cue', n });
   }
   const cueClass = n => ({ armed: armed.value === n, filled: takes.value.has(n), theirs: textCues.value.has(n) && !takes.value.has(n), rec: recording.value && armed.value === n });
+  // A click with the other finger (right-click) on a cue's button runs it and leaves the arming alone; so does a double-click, which arms it on the way: a take plays, the sketch's own cue goes the way its key does
+  function runCue (n, evt) {
+    if (recording.value || (evt && evt.shiftKey)) return;
+    if (takes.value.has(n)) { fireTake(n); return; }
+    if (textCues.value.has(n)) document.dispatchEvent(new KeyboardEvent('keydown', { code: `Digit${n % 10}`, key: String(n % 10), altKey: true, bubbles: true, cancelable: true }));
+  }
   const cueTitle = (n) => {
     const t = takes.value.get(n);
-    if (t) return `cue ${n}: ${t.dur.toFixed(1)} s on ${t.parts.map(p => p.key).join(', ')}. Option+${n % 10} plays it; click arms it (g records over it); Shift-click clears it`;
-    if (textCues.value.has(n)) return `cue ${n}: the sketch's own`;
+    if (t) return `cue ${n}: ${t.dur.toFixed(1)} s on ${t.parts.map(p => p.key).join(', ')}. Option+${n % 10} or a right-click plays it; click arms it (g then adds to it); Shift-click clears it`;
+    if (textCues.value.has(n)) return `cue ${n}: the sketch's own. Option+${n % 10} or a right-click runs it`;
     return `cue ${n}: empty. Click arms it; g records`;
   };
   let touchUnlisten = null;
@@ -559,7 +826,7 @@
       if (ev.type !== 'cc' || !parmed.value || !window.parm) return;
       const slot = window.parm.slotOf(ev);
       const c = slot !== undefined && parmed.value.controls.find(k => k.slot === slot);
-      if (c) lastTouched = c;
+      if (c) { lastTouched = c; handOn(c); }
     });
   }
 
@@ -586,7 +853,7 @@
     source: parmed.value.source,
     controls: parmed.value.controls,
     valueOf: knobValue,
-    set: (c, v) => setKnob(c, v, true),
+    set: (c, v) => { handOn(c); setKnob(c, v, true); },
     describe: (c) => describeControls([c]).trim(),
     gesture: toggleGesture,
     gestureState: (c) => { if (recorder && recorder.moved(c.key)) return 'rec'; const G = gestures(); return G ? G.state(c.slot) : null; },
@@ -603,6 +870,9 @@
     setLocalSketch(text, toStage);
   }
   function dropParm () {
+    endTake(true);
+    stashParm();
+    reprieve.value = null;
     const G = gestures();
     if (gestUnwatch) { gestUnwatch(); gestUnwatch = null; }
     if (G) G.clear();
@@ -610,6 +880,9 @@
     lastTouched = null; gestNote.value = '';
     endTake(false); stopTakes();
     takes.value = new Map(); textCues.value = new Set();
+    unbaked.value = new Set(); clearUndo();
+    closeGraph();
+    if (graphPortal) graphPortal.close();
     parmed.value = null;
     if (parmUnlisten) { parmUnlisten(); parmUnlisten = null; }
   }
@@ -635,9 +908,10 @@
       text = old ? `${text.slice(0, old.end)}${tk.block}\n\n${text.slice(old.end)}` : `${tk.block}\n\n${text}`;
     }
     nextSketch.value = text;
+    unbaked.value = new Set(); stash = null;
     releaseParm(text);
   }
-  // Close: back to the sketch as written
+  // Close: back to the sketch as written. Takes or loops not baked are kept for the reprieve (stashParm).
   function closeParm () {
     if (!parmed.value) return;
     const original = parmed.value.original;   // with its baked block, if it came in with one
@@ -713,29 +987,29 @@
     </template>
     <td>
       <v-container fluid><v-row class="ga-1">
-        <v-tooltip text="Load Random Example (Alt: Generate Code)">
+        <v-tooltip location="bottom" max-width="300" text="Load Random Example (Alt: Generate Code)">
           <template #activator="{ props: tooltipProps }">
             <IFa6SolidShuffle v-bind="tooltipProps" @click="randomHydra" />
           </template>
         </v-tooltip>
-        <v-tooltip text="Mutate Current Code (Shift: stage too, Meta: change a transform). Parmed: turns a knob, no recompile (Shift: the same knob again)">
+        <v-tooltip location="bottom" max-width="300" text="Mutate Current Code (Shift: stage too, Meta: change a transform). Parmed: turns a knob, no recompile (Shift: the same knob again)">
           <template #activator="{ props: tooltipProps }">
             <IFa6SolidDiceD6 v-bind="tooltipProps" @click="mutate" />
           </template>
         </v-tooltip>
-        <v-tooltip text="Parm: constants to knobs (Shift: stage too, Alt: digit labels, Meta: show code); again: close, Alt: bake. Parmed: g records to what the strip has armed: a cue (a take of the knobs you turn, Option+digit plays it) or the loop (a gesture on one knob, baked as a Hydra array)">
+        <v-tooltip location="bottom" max-width="300" :text="parmTip">
           <template #activator="{ props: tooltipProps }">
             <IMdiKnob v-bind="tooltipProps" @click="parm" />
           </template>
         </v-tooltip>
         <!-- On the stage (live) the monitor is the stage, so Send has no meaning. The recorder stays: the stage
              panel's InActor hears everything the stage runs, this one only what this view runs (a dub) -->
-        <v-tooltip v-if="!stage" text="Send to Stage">
+        <v-tooltip v-if="!stage" location="bottom" text="Send to Stage">
           <template #activator="{ props: tooltipProps }">
             <ICarbonSendActionUsage v-bind="tooltipProps" @click="sendTargetHydra" />
           </template>
         </v-tooltip>
-        <v-tooltip text="Record/Play Controls">
+        <v-tooltip location="bottom" text="Record/Play Controls">
           <template #activator="{ props: tooltipProps }">
             <IFa6SolidFilm v-bind="tooltipProps" @click="toggleFilm" />
           </template>
@@ -751,6 +1025,25 @@
 
       {{ title }}
     </td></tr></tbody></table>
+  <!-- the bar is anchored to this zone, so the graph can sit right under it (top) or at the foot of the window (bottom) -->
+  <div class="parm-zone">
+  <Teleport :disabled="!graphRoot" :to="graphRoot || 'body'">
+    <div v-if="parmed && graphOpen" class="take-graph" :class="graphRoot ? 'detached' : graphAt">
+      <div class="take-graph-head">
+        {{ shownCue && takes.has(shownCue) ? `cue ${shownCue}` : 'no take yet: g records one' }}
+        <button v-if="!graphRoot" :title="graphAt === 'top' ? 'Move the graph to the bottom' : 'Move the graph up under the bar'" @click="flipGraph">{{ graphAt === 'top' ? 'to bottom' : 'to top' }}</button>
+        <button :title="graphRoot ? 'Back into the editor' : 'The graph in a window of its own'" @click="detachGraph">{{ graphRoot ? 'attach' : 'detach' }}</button>
+        <span class="take-graph-edit">
+          <button :disabled="!graphSel" :title="graphSel && graphSel.ids ? 'Flatten the selected stretch of this knob: its value holds across it, the other knobs stay in step (Delete)' : 'Cut the selected time out of every knob: what follows moves up (Delete)'" @click="graphDelete">{{ graphSel && graphSel.ids ? 'flatten' : 'cut out' }}</button>
+          <button :disabled="!graphSel" title="Keep only the selected stretch of time, in every knob" @click="graphCrop">crop</button>
+          <button :disabled="!undoN || recording" title="Undo the last change to the takes" @click="undoTakes">undo</button>
+          <button :disabled="!redoN || recording" title="Redo" @click="redoTakes">redo</button>
+          <span class="take-graph-hint">drag: select (ruler = every knob) · drag a strip's bar: slide it · drag the take's ends: trim</span>
+        </span>
+      </div>
+      <div ref="graphEl" />
+    </div>
+  </Teleport>
   <div class="editor-wrap" :class="{ parmed: !!parmed }">
     <LiveEditor
       v-if="live"
@@ -763,17 +1056,30 @@
       @text-changed="changed"
     />
     <Editor v-else :limit="limit" :parm="parmHooks" :text="nextSketch" @text-changed="changed" />
+  </div>
     <span v-if="parmed" class="parm-actions">
       <span v-if="gestNote" class="parm-note">{{ gestNote }}</span>
       <span class="cue-strip">
         <button class="cue" :class="{ armed: armed === 0 }" title="g on a cell (or after turning a knob) records a loop on the beat grid, baked as a Hydra array" @click="arm(0)">loop</button>
-        <button v-for="n in CUES" :key="n" class="cue" :class="cueClass(n)" :title="cueTitle(n)" @click="arm(n, $event)">{{ n % 10 }}</button>
+        <button v-for="n in CUES" :key="n" class="cue" :class="cueClass(n)" :title="cueTitle(n)" @click="arm(n, $event)" @contextmenu.prevent="runCue(n)" @dblclick="runCue(n, $event)">{{ n % 10 }}</button>
+      </span>
+      <span class="cue-acts">
+        <button :class="{ rec: recording }" :title="recording ? 'End the recording (g)' : armed === 0 ? 'Record a loop on the knob last touched (g)' : `Record a take to cue ${armed} (g): turn knobs, then stop`" @click="recButton">{{ recording ? 'stop' : 'rec' }}</button>
+        <button :disabled="!targetCue || recording" :title="targetCue ? `Play cue ${targetCue} (Option+${targetCue % 10})` : 'No take to play yet'" @click="runCue(targetCue)">run{{ targetCue ? ' ' + targetCue % 10 : '' }}</button>
+        <button :disabled="!targetCue || recording" :title="targetCue ? `Clear cue ${targetCue}; undo brings it back` : 'No take to clear'" @click="clearCue">clear{{ targetCue ? ' ' + targetCue % 10 : '' }}</button>
+        <button :disabled="!undoN || recording" title="Undo the last change to the takes" @click="undoTakes">undo</button>
+        <button :disabled="!redoN || recording" title="Redo" @click="redoTakes">redo</button>
       </span>
       <template v-if="armed === 0">
         <label title="Gesture loop length in beats (g on a cell records one)">beats <select v-model.number="gestBeats"><option v-for="b in BEATS" :key="b" :value="b">{{ b }}</option></select></label>
         <label title="Array steps per beat in the baked gesture">steps <select v-model.number="gestSteps"><option v-for="n in STEPS" :key="n" :value="n">{{ n }}</option></select></label>
       </template>
-      <button @click="bakeParm">bake</button> <button @click="closeParm">close</button>
+      <template v-if="reprieve">
+        <span class="parm-note">left unbaked: {{ [...reprieve.what].join(', ') }}</span>
+        <button class="due" title="Put the takes, loops and knob positions back as they were when this sketch's parm ended" @click="bringBack">bring back</button> <button title="Forget them" @click="forgetStash">no</button>
+      </template>
+      <button :class="{ on: graphOpen }" title="Show the take of the last cue recorded, fired or clicked as a graph over time" @click="toggleGraph">graph</button>
+      <button :class="{ due: unbaked.size }" :title="unbaked.size ? `Not baked yet: ${unbakedText}` : 'Write the knob values, takes and loops into the sketch'" @click="bakeParm">bake</button> <button :title="unbaked.size ? 'Back to the sketch as written; parm it again to get the unbaked takes back' : 'Back to the sketch as written'" @click="closeParm">close</button>
     </span>
     <span v-else-if="edited" class="parm-actions">
       <span class="parm-note">Baked gestures were edited by hand.</span>
@@ -796,17 +1102,39 @@
 .parm-actions select { font: inherit; color: #ddd; background: #333; border: 1px solid #666; }
 .parm-note { background: #333; color: #fc6; padding: 0 6px; }
 .parm-actions button { font: inherit; background: #333; color: #ddd; border: 1px solid #666; padding: 0 6px; margin-left: 4px; }
+.parm-actions button:disabled { color: #666; border-color: #444; }
+.parm-actions .cue-acts { margin: 0 4px; }
+.parm-actions .cue-acts button { margin-left: 1px; }
+.parm-actions .cue-acts button.rec { background: #f33; border-color: #f33; color: #fff; }
+.parm-actions button.on { background: #6cf; border-color: #6cf; color: #111; }
+/* the graph of a take: comes down under the editor */
+.parm-zone { position: relative; }
+.take-graph { background: #1c1c1c; border-top: 1px solid #555; position: relative; z-index: 6; }
+.take-graph-head { font: 12px monospace; color: #ddd; background: #333; padding: 2px 8px; height: 20px; }
+.take-graph-head button { font: inherit; background: #333; color: #aaa; border: 1px solid #666; padding: 0 6px; margin-left: 8px; }
+.take-graph-head button:disabled { color: #555; border-color: #444; }
+.take-graph-edit { margin-left: 16px; }
+.take-graph-edit button { margin-left: 2px; }
+.take-graph-hint { color: #777; margin-left: 12px; white-space: nowrap; }
+.take-graph-head { white-space: nowrap; overflow: hidden; }
+.take-graph.detached { border-top: 0; }
+.take-graph.top { padding-top: 20px; }   /* the parm bar lies over this row, so the header's own buttons are clear of it */
+.take-graph.bottom { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; }
+.editorview.live .parm-zone { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.editorview.live .take-graph.bottom { position: relative; order: 9; }
+.parm-actions button.due { background: #fc6; border-color: #fc6; color: #111; }   /* takes or loops recorded and not in the text yet */
 /* the cue strip: where the next recording goes (armed), what is there (filled; theirs = the sketch's own) */
 .cue-strip { margin-left: 4px; }
 .parm-actions .cue-strip button.cue { margin-left: 1px; padding: 0 5px; color: #888; border-color: #555; }
 .parm-actions .cue-strip button.cue.filled { color: #111; background: #6cf; border-color: #6cf; }
 .parm-actions .cue-strip button.cue.theirs { color: #6cf; border-style: dashed; }
 .parm-actions .cue-strip button.cue.armed { box-shadow: 0 0 0 2px #fc6; color: #fff; }
-.parm-actions .cue-strip button.cue.filled.armed { color: #111; box-shadow: 0 0 0 2px #f93; }   /* a take is there: g records over it */
+.parm-actions .cue-strip button.cue.filled.armed { color: #111; box-shadow: 0 0 0 2px #f93; }   /* a take is there: g adds to it */
 .parm-actions .cue-strip button.cue.rec { background: #f33; border-color: #f33; color: #fff; animation: cue-rec 0.8s steps(2) infinite; }
 @keyframes cue-rec { 50% { opacity: 0.45; } }
 /* On the stage: the icon row on a dark strip at the top left, the live editor filling the rest of the picture */
 .editorview.live { position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column; }
 .editorview.live > table { background: rgba(0, 0, 0, 0.55); color: #fff; width: fit-content; border-radius: 0 0 6px 0; }
 .editorview.live .editor-wrap { flex: 1; min-height: 0; }
+.parm-actions { z-index: 7; }
 </style>
