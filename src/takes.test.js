@@ -133,6 +133,7 @@ test('a cue\'s loop, beats and quant are baked as its options and come back', ()
     [1, { parts: [{ key: 'osc1', points: [0, 12, 1, 20] }], loop: true, beats: 4, quant: 4 }],
     [2, { parts: [{ key: 'rot1', points: [0, 0.5, 2, 0.9] }], quant: 1 }],
     [4, { parts: [{ key: 'rot1', points: [0, 0.5, 2, 0.9] }], loop: true, quant: 'song' }],
+    [6, { parts: [{ key: 'rot1', points: [0, 0.5, 2, 0.9] }], note: 36, channel: 10 }],
     [3, { parts: [{ key: 'osc1', points: [0, 1, 1, 2] }], loop: false, beats: 0, quant: 0 }],
   ]);
   const b = bakeTakes(takes, key => ({ osc1: '11', rot1: '0.6' })[key], SKETCH);
@@ -140,7 +141,8 @@ test('a cue\'s loop, beats and quant are baked as its options and come back', ()
   assert.match(b.block, /cue\(2, \(\) => \{ play\(t2_rot1, p_rot1\) \}, \{ quant: 1 \}\)/);
   assert.match(b.block, /cue\(3, \(\) => \{ play\(t3_osc1, p_osc1\) \}\)\n/);
   const parsed = parseTakes(splitTakes(b.block + '\nosc(p_osc1).out()').body);
-  assert.deepEqual(parsed.cues.map(c => cueOptions(c)), [{ loop: true, beats: 4, quant: 4 }, { quant: 1 }, {}, { loop: true, quant: 'song' }]);
+  assert.deepEqual(parsed.cues.map(c => cueOptions(c)), [{ loop: true, beats: 4, quant: 4 }, { quant: 1 }, {}, { loop: true, quant: 'song' }, { note: 36, channel: 10 }]);
+  assert.match(b.block, /cue\(6, .*\{ note: 36, channel: 10 \}\)/);
   assert.match(b.block, /\{ loop: true, quant: 'song' \}\)/);
   assert.equal(parseTakes('const p = param(1)\nconst s = series([0, 1, 1, 2])\ncue(1, () => { play(s, p) }, { loop: maybe })'), null, 'options a hand has changed: left as text');
 });

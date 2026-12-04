@@ -53,7 +53,9 @@ onMounted(() => {
 
 });
 
+let detachMidi = null;
 onBeforeUnmount(() => {
+	if (detachMidi) { detachMidi(); detachMidi = null; }
 	stopAnimationTimer();
 	if (h && h._destroy) h._destroy();
 	h = undefined;
@@ -175,7 +177,12 @@ async function render() {
     	}
     	creatingHydra = false;
     	// Knobs for parmed sketches (window.parm, window.midi); once per page, harmless without a controller
-    	installParm({ faders: useAppStore().prefs.parmFaders }).catch(err => console.warn('parm install failed:', err));
+    	// The controller serves this Hydra too: a song's tempo and start from the MIDI clock, cues fired by notes,
+    	// so a baked sketch plays here as it would anywhere the midi extension is loaded.
+    	const mine = h;
+    	installParm({ faders: useAppStore().prefs.parmFaders })
+    	  .then(parm => { if (h === mine && parm && parm.midi && parm.midi.attachHydra) detachMidi = parm.midi.attachHydra(mine); })
+    	  .catch(err => console.warn('parm install failed:', err));
     	if (props.reportHydra) {
     		props.reportHydra(h, context.value);
     	}

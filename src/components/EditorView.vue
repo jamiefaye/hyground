@@ -396,7 +396,7 @@
       toStageGesture({ clear: true });
       gestUnwatch = G.watch((slot, g, why) => {
         if (why === 'cleared') return;
-        if (why === 'captured') unbaked.value.add('a loop');
+        if (why === 'captured') unbaked.value.add('a cycle');
         toStageGesture({ slot, gesture: g ? { values: g.values, steps: g.steps, smooth: g.smooth } : null });
       });
       for (const [slot, g] of ing.gestures) { const at = slotNow(slot); if (at !== undefined) G.set(at, g); }
@@ -462,7 +462,7 @@
   const unbaked = ref(new Set());
   const unbakedText = computed(() => [...unbaked.value].join(', '));
   const parmTip = computed(() => (parmed.value
-    ? 'Close parm, back to the sketch as written (Alt: bake the knobs, takes and loops into it)'
+    ? 'Close parm, back to the sketch as written (Alt: bake the knobs, takes and cycles into it)'
     : 'Parm: constants to knobs (Shift: stage too, Alt: digit labels, Meta: show code)'));
   // The reprieve: a parm that ended with work not baked is kept (one, the last), and parming the same
   // text again offers it back: the takes, the loops and where the knobs stood.
@@ -643,7 +643,7 @@
   // armed one when it has a take, else the one last recorded, run or clicked
   const targetCue = computed(() => (takes.value.has(armed.value) ? armed.value : takes.value.has(shownCue.value) ? shownCue.value : 0));
   function recButton () {
-    if (armed.value === 0 && !lastTouched) { say('turn a knob first: array records the knob last touched', 4000); return; }
+    if (armed.value === 0 && !lastTouched) { say('turn a knob first: a cycle records the knob last touched', 4000); return; }
     toggleGesture(lastTouched, false);
   }
   function clearCue () {
@@ -679,7 +679,7 @@
     if (n !== 0 && textCues.value.has(n) && !takes.value.has(n)) { say(`cue ${n} is the sketch's own (cue(${n}, ...) in its text)`); return; }
     armed.value = n;
     showCue(n);
-    if (n === 0) say('array: g on a cell records that knob as a loop on the beat grid', 4000);
+    if (n === 0) say('cycle: g on a cell records that knob, repeating on the beat grid', 4000);
     else say(takes.value.has(n) ? `cue ${n} armed: g adds to the take that is there (clear it first to start again)` : `cue ${n} armed: g records`, 4000);
   }
   function sampleTake () {
@@ -823,11 +823,13 @@
     }
   }
   // ---- how a cue plays: loop, stretched to beats, started on the beat. Changes go through undo like any other.
+  // They are in the graph's header and are the settings of the cue shown there.
   const targetTake = computed(() => takes.value.get(targetCue.value) || null);
-  const beatsNow = () => { const t = targetTake.value; return t ? (t.dur * hydraClock().bpm / 60).toFixed(1) : '0'; };   // as recorded, at the tempo now
+  const shownTake = computed(() => takes.value.get(shownCue.value) || null);
+  const beatsNow = () => { const t = shownTake.value; return t ? (t.dur * hydraClock().bpm / 60).toFixed(1) : '0'; };   // as recorded, at the tempo now
   const launchOf = t => (t && t.quant === 'song' ? 'song' : !t || !(t.quant > 0) ? 'now' : t.quant === 1 ? 'beat' : 'bar');
   function setCue (change) {
-    const n = targetCue.value; const take = takes.value.get(n);
+    const n = shownCue.value; const take = takes.value.get(n);
     if (!take || recording.value) return;
     const next = { ...take, ...change };
     if (next.quant !== 'song' && next.quant > 1) next.quant = next.beats > 0 ? next.beats : 4;   // a bar is the cue's own length in beats, or four
@@ -886,9 +888,40 @@
     if (textCues.value.has(n)) return `cue ${n}: the sketch's own. Option+${n % 10} or a right-click runs it`;
     return `cue ${n}: empty. Click arms it; g records`;
   };
-  let touchUnlisten = null; let songUnlisten = null;
+  let touchUnlisten = null; let songUnlisten = null; let cueUnlisten = null;
+  // Cues from MIDI notes (pads, a sequencer's cue track): channel 16, note 36 = cue 1, or a note of the cue's own.
+  const NOTES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+  const noteName = t => (t && Number.isInteger(t.note) ? `${t.channel ? t.channel + ':' : ''}${NOTES[t.note % 12]}${Math.floor(t.note / 12) - 1}` : '');   // middle C (60) is C4, so 36 reads C2; some sequencers call it C1
+  const learning = ref(0);             // the cue waiting for its note
+  // The note button: bind the cue to the next note that arrives, from any port and channel; with a note bound, unbind
+  function learnNote () {
+    const n = shownCue.value; const take = takes.value.get(n); const C = window.midi && window.midi.cues;
+    if (!take || !C || recording.value) return;
+    if (learning.value) { C.learn(null); learning.value = 0; say(''); return; }
+    if (Number.isInteger(take.note)) { setCue({ note: undefined, channel: undefined }); say(`cue ${n}: its note is let go (channel 16, note ${35 + n} still fires it)`, 5000); return; }
+    learning.value = n;
+    say(`cue ${n}: play the note that should fire it`, 0);
+    C.learn((from) => {
+      learning.value = 0;
+      if (shownCue.value !== n || !takes.value.has(n)) return;
+      setCue({ note: from.note, channel: from.channel });
+      say(`cue ${n}: fired by ${noteName(from)}${from.port ? ' (heard on ' + from.port + ')' : ''}`, 6000);
+    });
+  }
+  // Notes reach a take of this parm session here. A sketch's own cues are its Hydra's, and each
+  // Hydra hears the notes itself (Hydra.vue attaches it to the controller), here and on the stage.
+  function noteCue (n, from) {
+    if (!parmed.value || !takes.value.has(n) || recording.value) return;
+    takeLog(`cue ${n}: note ${from.note}${from.port ? ' from ' + from.port : ''}`);
+    fireTake(n);
+  }
   function watchTouches () {
     if (!songUnlisten && window.midi && window.midi.clock) songUnlisten = window.midi.clock.on(songEvent);
+    if (!cueUnlisten && window.midi && window.midi.cues) {
+      cueUnlisten = window.midi.cues.on(noteCue);
+      // a cue bound to a note of its own (the strip's note button): that note fires it, on its channel
+      window.midi.cues.bind((ch, note) => (parmed.value ? [...takes.value].filter(([, t]) => t.note === note && (!t.channel || t.channel === ch)).map(([n]) => n) : []));
+    }
     if (touchUnlisten || !window.midi) return;
     touchUnlisten = window.midi.onEvent((ev) => {
       if (ev.type !== 'cc' || !parmed.value || !window.parm) return;
@@ -1101,6 +1134,12 @@
         {{ shownCue && takes.has(shownCue) ? `cue ${shownCue}` : 'no take yet: g records one' }}
         <button v-if="!graphRoot" :title="graphAt === 'top' ? 'Move the graph to the bottom' : 'Move the graph up under the bar'" @click="flipGraph">{{ graphAt === 'top' ? 'to bottom' : 'to top' }}</button>
         <button :title="graphRoot ? 'Back into the editor' : 'The graph in a window of its own'" @click="detachGraph">{{ graphRoot ? 'attach' : 'detach' }}</button>
+        <span v-if="shownTake" class="take-graph-set">
+          <button :class="{ on: shownTake.loop }" :disabled="recording" :title="`Cue ${shownCue} goes round until it is pressed again (every knob together, over the take's whole length)`" @click="setCue({ loop: !shownTake.loop })">loop</button>
+          <label :title="`Stretch cue ${shownCue} to a number of beats; it then follows bpm. As recorded it is ${beatsNow()} beats at the tempo now`">fit <select :value="shownTake.beats || 0" :disabled="recording" @change="setCue({ beats: +$event.target.value })"><option :value="0">free</option><option v-for="b in BEATS" :key="b" :value="b">{{ b }}</option></select></label>
+          <label :title="`When cue ${shownCue} starts after it is pressed: at once, on the next beat, on the next bar (a multiple of its own length in beats; four when it is free), or song: by itself when the song starts (a MIDI Start from whatever sends clock), stopping with it`">start <select :value="launchOf(shownTake)" :disabled="recording" @change="setLaunch($event.target.value)"><option value="now">now</option><option value="beat">beat</option><option value="bar">bar</option><option value="song">song</option></select></label>
+          <button :class="{ on: learning === shownCue || noteName(shownTake) }" :disabled="recording" :title="noteName(shownTake) ? `Cue ${shownCue} is fired by ${noteName(shownTake)} (channel:note). Click to let the note go` : `Bind cue ${shownCue} to a MIDI note: click, then play the note (any port, any channel). It can be one already in the song. Without one, channel 16 note ${35 + shownCue} fires it`" @click="learnNote">{{ learning === shownCue ? 'play it…' : noteName(shownTake) || 'note' }}</button>
+        </span>
         <span class="take-graph-edit">
           <button :class="{ on: graphTool === 'draw' }" title="The brush: a drag in a strip draws the curve, replacing what was under the stroke. Off: a drag selects, and Option+drag draws" @click="toggleBrush">draw</button>
           <button :disabled="!graphSel" :title="graphSel && graphSel.ids ? 'Flatten the selected stretch of this knob: its value holds across it, the other knobs stay in step (Delete)' : 'Cut the selected time out of every knob: what follows moves up (Delete)'" @click="graphDelete">{{ graphSel && graphSel.ids ? 'flatten' : 'cut out' }}</button>
@@ -1129,31 +1168,26 @@
     <span v-if="parmed" class="parm-actions">
       <span v-if="gestNote" class="parm-note">{{ gestNote }}</span>
       <span class="cue-strip">
-        <button class="cue" :class="{ armed: armed === 0 }" title="Array: g on a cell (or after turning a knob) records that one knob for a set number of beats; it then repeats on the beat grid and bakes as a plain Hydra array, which stock Hydra plays" @click="arm(0)">array</button>
+        <button class="cue" :class="{ armed: armed === 0 }" title="Cycle: g on a cell (or after turning a knob) records that one knob for a set number of beats; it then repeats on the beat grid and bakes as a plain Hydra array, which stock Hydra plays" @click="arm(0)">cycle</button>
         <button v-for="n in CUES" :key="n" class="cue" :class="cueClass(n)" :title="cueTitle(n)" @click="arm(n, $event)" @contextmenu.prevent="runCue(n)" @dblclick="runCue(n, $event)">{{ n % 10 }}</button>
       </span>
       <span class="cue-acts">
-        <button :class="{ rec: recording }" :title="recording ? 'End the recording (g)' : armed === 0 ? 'Record the knob last touched as an array loop (g)' : `Record a take to cue ${armed} (g): turn knobs, then stop`" @click="recButton">{{ recording ? 'stop' : 'rec' }}</button>
+        <button :class="{ rec: recording }" :title="recording ? 'End the recording (g)' : armed === 0 ? 'Record the knob last touched as a cycle (g)' : `Record a take to cue ${armed} (g): turn knobs, then stop`" @click="recButton">{{ recording ? 'stop' : 'rec' }}</button>
         <button :disabled="!targetCue || recording" :title="targetCue ? `Play cue ${targetCue} (Option+${targetCue % 10})` : 'No take to play yet'" @click="runCue(targetCue)">{{ targetTake && targetTake.loop && going.has(targetCue) ? 'stop' : 'run' }}{{ targetCue ? ' ' + targetCue % 10 : '' }}</button>
         <button :disabled="!targetCue || recording" :title="targetCue ? `Clear cue ${targetCue}; undo brings it back` : 'No take to clear'" @click="clearCue">clear{{ targetCue ? ' ' + targetCue % 10 : '' }}</button>
-        <template v-if="targetTake">
-          <button :class="{ on: targetTake.loop }" :disabled="recording" :title="`Cue ${targetCue} goes round until it is pressed again (every knob together, over the take's whole length)`" @click="setCue({ loop: !targetTake.loop })">loop</button>
-          <label :title="`Stretch cue ${targetCue} to a number of beats; it then follows bpm. As recorded it is ${beatsNow()} beats at the tempo now`">fit <select :value="targetTake.beats || 0" :disabled="recording" @change="setCue({ beats: +$event.target.value })"><option :value="0">free</option><option v-for="b in BEATS" :key="b" :value="b">{{ b }}</option></select></label>
-          <label :title="`When cue ${targetCue} starts after it is pressed: at once, on the next beat, on the next bar (a multiple of its own length in beats; four when it is free), or song: by itself when the song starts (a MIDI Start from whatever sends clock), stopping with it`">start <select :value="launchOf(targetTake)" :disabled="recording" @change="setLaunch($event.target.value)"><option value="now">now</option><option value="beat">beat</option><option value="bar">bar</option><option value="song">song</option></select></label>
-        </template>
         <button :disabled="!undoN || recording" title="Undo the last change to the takes" @click="undoTakes">undo</button>
         <button :disabled="!redoN || recording" title="Redo" @click="redoTakes">redo</button>
       </span>
       <template v-if="armed === 0">
-        <label title="Length of the next array loop in beats (g on a cell records one)">beats <select v-model.number="gestBeats"><option v-for="b in BEATS" :key="b" :value="b">{{ b }}</option></select></label>
+        <label title="Length of the next cycle in beats (g on a cell records one)">beats <select v-model.number="gestBeats"><option v-for="b in BEATS" :key="b" :value="b">{{ b }}</option></select></label>
         <label title="Array steps per beat in the baked gesture">steps <select v-model.number="gestSteps"><option v-for="n in STEPS" :key="n" :value="n">{{ n }}</option></select></label>
       </template>
       <template v-if="reprieve">
         <span class="parm-note">left unbaked: {{ [...reprieve.what].join(', ') }}</span>
-        <button class="due" title="Put the takes, loops and knob positions back as they were when this sketch's parm ended" @click="bringBack">bring back</button> <button title="Forget them" @click="forgetStash">no</button>
+        <button class="due" title="Put the takes, cycles and knob positions back as they were when this sketch's parm ended" @click="bringBack">bring back</button> <button title="Forget them" @click="forgetStash">no</button>
       </template>
-      <button :class="{ on: graphOpen }" title="Show the take of the last cue recorded, fired or clicked as a graph over time" @click="toggleGraph">graph</button>
-      <button :class="{ due: unbaked.size }" :title="unbaked.size ? `Not baked yet: ${unbakedText}` : 'Write the knob values, takes and loops into the sketch'" @click="bakeParm">bake</button> <button :title="unbaked.size ? 'Back to the sketch as written; parm it again to get the unbaked takes back' : 'Back to the sketch as written'" @click="closeParm">close</button>
+      <button :class="{ on: graphOpen }" title="The cue editor: the take of the last cue recorded, fired or clicked as a graph over time, with how it plays (loop, fit, start, note)" @click="toggleGraph">graph</button>
+      <button :class="{ due: unbaked.size }" :title="unbaked.size ? `Not baked yet: ${unbakedText}` : 'Write the knob values, takes and cycles into the sketch'" @click="bakeParm">bake</button> <button :title="unbaked.size ? 'Back to the sketch as written; parm it again to get the unbaked takes back' : 'Back to the sketch as written'" @click="closeParm">close</button>
     </span>
     <span v-else-if="edited" class="parm-actions">
       <span class="parm-note">Baked gestures were edited by hand.</span>
@@ -1188,6 +1222,10 @@
 .take-graph-head button { font: inherit; background: #333; color: #aaa; border: 1px solid #666; padding: 0 6px; margin-left: 8px; }
 .take-graph-head button.on { background: #6cf; border-color: #6cf; color: #111; }
 .take-graph-head button:disabled { color: #555; border-color: #444; }
+.take-graph-set { margin-left: 12px; }
+.take-graph-set button { margin-left: 2px; }
+.take-graph-set label { margin-left: 6px; color: #aaa; }
+.take-graph-set select { font: inherit; background: #333; color: #ddd; border: 1px solid #666; }
 .take-graph-edit { margin-left: 16px; }
 .take-graph-edit button { margin-left: 2px; }
 .take-graph-hint { color: #777; margin-left: 12px; white-space: nowrap; }

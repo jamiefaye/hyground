@@ -101,12 +101,13 @@ function unique (base, taken) {
  * takes: Map(cue -> { parts: [{ key, points, int }] }); valueText(key) -> the param's home value as
  * text (the knob where it stands); source: the sketch, so no name collides with one of its own.
  */
-/** What a cue asks of the play library, from a take: {} or some of { loop: true, beats, quant }. */
+/** What a cue asks of the play library, from a take: {} or some of { loop: true, beats, quant, note, channel } (the last two for the midi extension: the note that fires it). */
 export function cueOptions (take) {
   const o = {};
   if (take && take.loop) o.loop = true;
   if (take && take.beats > 0) o.beats = take.beats;
   if (take && (take.quant > 0 || take.quant === 'song')) o.quant = take.quant;
+  if (take && Number.isInteger(take.note) && take.note >= 0) { o.note = take.note; if (take.channel > 0) o.channel = take.channel; }
   return o;
 }
 const optionsText = (o) => { const k = Object.keys(o); return k.length ? `, { ${k.map(n => `${n}: ${typeof o[n] === 'string' ? `'${o[n]}'` : o[n]}`).join(', ')} }` : ''; };
@@ -190,6 +191,7 @@ export function parseTakes (body) {
         if (name === 'loop' && pr.value.type === 'Literal' && pr.value.value === true) opts.loop = true;
         else if ((name === 'beats' || name === 'quant') && numberOf(pr.value) > 0) opts[name] = numberOf(pr.value);
         else if (name === 'quant' && pr.value.type === 'Literal' && pr.value.value === 'song') opts.quant = 'song';
+        else if ((name === 'note' || name === 'channel') && Number.isInteger(numberOf(pr.value)) && numberOf(pr.value) >= 0) opts[name] = numberOf(pr.value);
         else return null;
       }
     }
