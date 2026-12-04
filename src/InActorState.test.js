@@ -87,3 +87,33 @@ test('a loaded file starts on its first sketch: play, or a step forward; a step 
   st.loadPlayer(file); st.doStepForward();            // a file loaded again starts again
   assert.equal(shown.at(-1), 'A');
 });
+
+test('cues pressed while recording are written with their sketch and pressed again on playback', () => {
+  mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 9_000_000 });
+  const rec = new InActorState(() => {}, {});
+  rec.cueDone(9);                                   // nothing recorded yet: belongs to nothing
+  rec.pushSketch('osc(p).out()');
+  mock.timers.tick(1500); rec.cueDone(1);
+  mock.timers.tick(2000); rec.cueDone(2);
+  mock.timers.tick(1500); rec.pushSketch('noise().out()');
+  mock.timers.tick(250); rec.cueDone(1);
+  const text = rec.recordingToText();
+  assert.match(text, /\/\/\+ 5 0 .*\n\/\/@ cue 1 at 1\.5\n\/\/@ cue 2 at 3\.5\nosc\(p\)\.out\(\)/);
+
+  const shown = []; const pressed = [];
+  const st = new InActorState(s => shown.push(s), { defaultDur: 2, maxDur: 0, holdDur: 0 });
+  st.pressCue = n => pressed.push([n, shown.length]);
+  st.loadPlayer(text);
+  assert.deepEqual(st.playA.map(p => p.cues.length), [2, 1]);
+  st.doPlay();                                      // the first sketch comes up
+  assert.equal(shown[0], 'osc(p).out()', 'the cue lines are not in the sketch');
+  mock.timers.tick(1499); assert.deepEqual(pressed, []);
+  mock.timers.tick(1); assert.deepEqual(pressed, [[1, 1]]);
+  mock.timers.tick(2000); assert.deepEqual(pressed, [[1, 1], [2, 1]]);
+  mock.timers.tick(1500); assert.equal(shown.length, 2);          // the second sketch, at 5 s
+  mock.timers.tick(250); assert.deepEqual(pressed.at(-1), [1, 2]);
+  // stepping on before a cue's time calls it off
+  st.doPlay(); st.playerIndex = -1; st.doStepForward(); const n = pressed.length;
+  st.doStepForward(); mock.timers.tick(200); assert.equal(pressed.length, n, 'the first sketch\'s cues do not fire under the second');
+  mock.timers.reset();
+});

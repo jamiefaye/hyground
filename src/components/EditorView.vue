@@ -35,7 +35,7 @@
     renderer: Object,
     text: String,
   });
-  const emit = defineEmits(['hide', 'focusChanged']);
+  const emit = defineEmits(['hide', 'focusChanged', 'textChanged']);
   // (the stage's text is the parmed code while a parm runs: the editor keeps the sketch as written)
   watch(() => props.text, t => { if (typeof t === 'string' && t !== nextSketch.value && !(parmed.value && t === parmed.value.code)) nextSketch.value = t; });
   const renderer = () => props.renderer || hydraRenderer;
@@ -56,7 +56,7 @@
   };
 
   const sketch = ref('');
-  const nextSketch = ref('');
+  const nextSketch = ref(typeof props.text === 'string' ? props.text : '');   // an editor opened over a sketch already playing starts with it
   const title = ref('');
   const mutator = new Mutator;
   const filmOpen = ref(false);
@@ -91,6 +91,7 @@
 
   function changed (e, t) {
     nextSketch.value = e;
+    emit('textChanged', e);
   }
 
   async function sendTargetHydra (evt) {
@@ -98,11 +99,34 @@
     if (evt && evt.shiftKey && previousSketch.value && previousSketch.value !== nextSketch.value) {
       setLocalSketch(nextSketch.value, false);
       await morphToStage(previousSketch.value, nextSketch.value);
+    } else if (parmed.value && !props.stage && (nextSketch.value === parmed.value.source || nextSketch.value === parmed.value.code)) {
+      parmToStage();
     } else if (props.autoParm) {
       parmNow(nextSketch.value, { toStage: true });
     } else {
       setLocalSketch(nextSketch.value, true);
     }
+  }
+
+  // Send to stage while a sketch is parmed here and its text has not been changed: the parm goes
+  // with it. The stage runs the parmed sketch, its knobs are set as they stand here and follow from
+  // now on, so the takes a cue plays (and the cycles) are seen there, not only in the monitor.
+  function parmToStage () {
+    const pm = parmed.value;
+    pm.toStage = true;
+    stageSketch(pm.code);
+    const G = gestures();
+    // the stage's knobs exist once it has run the sketch: a moment, then where the knobs are here
+    setTimeout(() => {
+      if (parmed.value !== pm) return;
+      for (const c of pm.controls) {
+        const s = window.parm && window.parm.slots.get(c.slot);
+        if (s) stageChannel.postMessage({ type: 'parm-set', slot: c.slot, value: s.fn(), touch: false });
+        const g = G && G.get(c.slot);
+        if (g) toStageGesture({ slot: c.slot, gesture: { values: g.values, steps: g.steps, smooth: g.smooth } });
+      }
+    }, 300);
+    say('on the stage with its knobs: cues and cycles play there too', 5000);
   }
 
   // A sketch pulled into the monitor (random, mutate, InAct): parmed on arrival with Auto Parm on
@@ -131,7 +155,7 @@
       props.stage(text, { ...sketchInfoRef.value });
       previousSketch.value = text;
       // no monitor Hydra to call evalDone here: this view's recorder hears what this view runs
-      if (inActState && inActState.evalDone && renderer()) inActState.evalDone(renderer(), text, performance.now());
+      if (inActState && inActState.evalDone && renderer()) { hearCues(renderer()); inActState.evalDone(renderer(), text, performance.now()); }
       return;
     }
     if (toStage) stageSketch(text);
@@ -1053,10 +1077,27 @@
 
   function reportInActorState (state) {
     inActState = state;
+    // A cue from a recording, at the moment it started when recorded. It goes where the key would:
+    // a take of a parm session plays here; else the sketch's own cue, in the monitor and (when
+    // sketches go to the stage as they come) on the stage.
+    state.pressCue = (n) => {
+      if (parmed.value && takes.value.has(n)) { fireTake(n); return; }
+      const h = renderer();
+      if (h && h.playLib) h.playLib.press(n, { immediate: true });
+      if (!props.stage && props.autoStage) stageChannel.postMessage({ type: 'cue', n, immediate: true });
+    };
+  }
+  // The InAct recorder hears the cues of every Hydra this view runs sketches on
+  const cueHeard = new WeakSet();
+  function hearCues (h) {
+    if (!h || !h.playLib || !h.playLib.onCue || cueHeard.has(h)) return;
+    cueHeard.add(h);
+    h.playLib.onCue((n) => { if (inActState && inActState.cueDone) inActState.cueDone(n); });
   }
 
   function evalDone (hydraRenderer, text, timeB4) {
     console.log(`evalDone ${timeB4}`);
+    hearCues(hydraRenderer);
     inActState.evalDone(hydraRenderer, text, timeB4);
   }
 

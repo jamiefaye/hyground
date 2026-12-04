@@ -1,6 +1,7 @@
 import { getFileHandle, getNewFileHandle, readFile, verifyPermission, writeFile } from './fs-helpers.js';
 import { beeper } from './Beeper.js';
 import { lastParmTouch } from './Parm.js';
+import { parseInAct, scheduleCues, writeInAct } from 'hydra-synth/extensions/inact/inact-format.js';
 
 const beepsEnabled = false;
 
@@ -278,56 +279,21 @@ class InActorState {
   }
 
 
+  // The recording as an InAct file (the format is hyv's: extensions/inact/inact-format.js)
   recordingToText ()
   {
-    let stringBuff = [];
+    return writeInAct(this.recordA)
+  }
 
-    const rSize = this.recordA.length
-    for (let i = 0; i < rSize; ++i)
-    {
-      const ent = this.recordA[i];
-      let dT = 0
-      if (ent.timeStamp) {
-        if (i < rSize - 1)
-        {
-          dT = this.recordA[i + 1].timeStamp - ent.timeStamp;
-          if (dT < 0)
-          {
-            dT = 0
-          }
-        }
-        dT = dT / 1000
-      } else {
-        if (ent.dur)
-        {
-          dT = ent.dur;
-        } else {
-          dT = 1.0
-        }
-      }
 
-      stringBuff.push('//+ ' + dT);
-
-      if (ent.key)
-      {
-        stringBuff += ' key'
-      }
-
-      if (ent.mark)
-      {
-        stringBuff += ' mark'
-      }
-
-      if (ent.timeStamp) {
-        stringBuff.push( ' ' + i + ' ' + new Date(ent.timeStamp).toISOString() + '\n');
-      }
-      else {
-        stringBuff.push(' ' + i + '\n');
-      }
-      stringBuff.push(ent.sketch)
-      stringBuff.push('\n\n\n\n')
-    }
-    return stringBuff.join('')
+  // A cue started, or was stopped by a press, while the last recorded sketch was up: it is noted
+  // with that sketch, so playing the recording back presses it again at the same moment.
+  cueDone (n)
+  {
+    const last = this.recordA[this.recordA.length - 1]
+    if (!last || !last.timeStamp) return
+    if (!last.cues) last.cues = []
+    last.cues.push({ n, at: Math.max(0, (Date.now() - last.timeStamp) / 1000) })
   }
 
 
@@ -344,71 +310,8 @@ class InActorState {
     {
       return this.loadJSONBase64(textA)
     }
-    let ix = 0
-    let working = []
-    let runL = 0;
-    // A //+ line belongs to the sketch below it. head: what the last //+ line said, waiting for
-    // that sketch's first line; info: the same for the sketch being gathered.
-    // (Both used to be one set of variables, so a sketch was pushed with the next one's line:
-    // every duration and mark sat one sketch early and the last sketch had none.)
-    const noHead = () => ({ dur: 0, mark: false, key: false });
-    let head = noHead(); let info = noHead();
-    for (ix = 0; ix < aSize; ++ix) {
-      const ln = textA[ix]
-      if (ln.trim() === '' || ln.startsWith ('----')) {
-        runL++
-      } else
-        if (ln.startsWith('//+'))
-        {
-          // We have a frame boundary indicator, strip out the comment prefix and evaluate
-          // to pickup mark & duration.
-          let restOfLine = ln.substring(3).trim();
-          // Get rid of old-format dur=
-          if (restOfLine.startsWith('dur=')) {
-            restOfLine = restOfLine.substring(4).trim();
-          }
-          const tokens = restOfLine.split(' ');
-
-          let dur;
-          head = noHead();
-          if (tokens.length > 0) {
-            dur = Number.parseFloat(tokens[0]);
-            if (isNaN(dur)) dur = 1.0;
-          }
-          for (let i = 1; i < tokens.length; ++i) {
-            const s = tokens[i];
-            if (s === 'key') head.key = true;
-            else if (s === 'mark') head.mark = true;
-          }
-          if (dur !== undefined && dur >= 0)
-          {
-            head.dur = dur;
-          }
-        } else
-        {
-          if (runL >= 3) {
-            // we have a split
-            if (working.length > 0) {
-              const sketch = working.join('\n')
-              this.playA.push({ dur: info.dur, mark: info.mark, key: info.key, sketch })
-              working = []
-            }
-          }
-          // a sketch's first line: the //+ line above it is its own
-          if (working.length === 0) { info = head; head = noHead(); }
-          // no split yet, reset count.
-          runL = 0;
-          working.push(ln)
-        }
-    }
-    // Deal with last entry if we must.
-    if (working.length > 0) {
-      const lastSketch = working.join('\n')
-      this.playA.push({ dur: info.dur, mark: info.mark, key: info.key, sketch: lastSketch })
-    }
+    this.playA = parseInAct(text)
     this.statusObj.hasplay = this.playA.length > 0;
-
-    // console.log(this.playA)
   }
 
 
@@ -455,6 +358,9 @@ class InActorState {
     sketchInfo.mark = entry.mark === true;
     sketchInfo.dur = entry.dur;
     this.updateText(entry.sketch, sketchInfo, e, what);
+    // the cues pressed while this sketch was recorded, pressed again (pressCue is the host's: it knows the Hydra)
+    if (this.cuesOff) this.cuesOff()
+    this.cuesOff = scheduleCues(entry, n => { if (this.pressCue) this.pressCue(n) })
     this.shownAt = Date.now()
     this.holding = false
     let dur = entry.dur

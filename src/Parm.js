@@ -439,15 +439,25 @@ export async function installParm (options = {}) {
     if (!last || beat > last.beat) cap.samples.push({ beat, value });
     if (beat - cap.beat0 >= cap.beats) finish(slot);
   };
+  // A sketch keeps the `out` it was given for as long as it runs, and two sketches can run at once
+  // (a dissolve on the stage: the old side goes on until the next change). When the slot passes to
+  // another sketch's control the old `out` is let go (freeze): it answers with the last value it
+  // gave, so the outgoing picture stays as it was and does not jump to the newcomer's knob.
   const outOf = (slot, fn) => {
-    const out = props => {
-      if (props && typeof props.time === 'number') { clock.time = props.time; if (props.bpm > 0) clock.bpm = props.bpm; clock.at = now(); }
+    let last; let frozen = false;
+    const read = () => {
       const cap = captures.get(slot);
       if (cap) { const v = fn(); sample(slot, cap, v); return v; }
       const g = gestures.get(slot);
       if (g && !(held.get(slot) > now())) { const v = arrayValue(g.values, g.steps, g.smooth, clock.time, clock.bpm); if (typeof v === 'number' && isFinite(v)) return v; }
       return fn();
     };
+    const out = props => {
+      if (frozen) return last;
+      if (props && typeof props.time === 'number') { clock.time = props.time; if (props.bpm > 0) clock.bpm = props.bpm; clock.at = now(); }
+      return (last = read());
+    };
+    out.freeze = () => { if (!frozen) { if (last === undefined) last = fn(); frozen = true; } };
     out.set = v => fn.set(v); out.reset = () => fn.reset && fn.reset(); out.knob = fn;
     return out;
   };
@@ -465,6 +475,7 @@ export async function installParm (options = {}) {
     const prev = slots.get(slot);
     // Inside an arrow function this runs every frame: the same control again is a lookup, not a registration
     if (prev && prev.label === label && prev.init === init && prev.min === min && prev.max === max && prev.curve === curve) return prev.out;
+    if (prev && prev.out && prev.out.freeze) prev.out.freeze();   // another sketch's control on this slot: its sketch keeps the value it had
     const t = place(slot, label);
     if (!t) { // more constants than knobs: a plain value, as written
       const fn = () => init; fn.set = () => {}; fn.reset = () => {}; fn.config = { min, max, init, curve: curve === 'int' ? 'linear' : curve };
@@ -499,6 +510,7 @@ export async function installParm (options = {}) {
     queueMicrotask(() => {
       for (const [slot, s] of slots) {
         if (live.has(slot)) continue;
+        if (s.out && s.out.freeze) s.out.freeze();   // a sketch still running on it (the other side of a dissolve) keeps its value
         if (s.device) {
           s.device.cc(s.id, { min: s.fn.config.min, max: s.fn.config.max, label: '----' });
           const fb = s.device.profile.feedback || {};

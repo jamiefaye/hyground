@@ -69,8 +69,12 @@
     panelParams.live = on;
   }
   // whether by key or by the Live box: opening loads what is playing and takes the caret
-  watch(() => panelParams.live, on => { if (on) { liveText.value = fxSketch.value; nextTick(() => liveEditor.value?.focus()); } });
-  watch(fxSketch, v => { if (!liveFocused.value) liveText.value = v; });
+  watch(() => panelParams.live, on => { if (on) { liveText.value = fxSketch.value; livePushed = liveNow = fxSketch.value; nextTick(() => liveEditor.value?.focus()); } });
+  // It follows unless someone has typed in it: the caret being there is not enough to hold it back
+  // (opening it puts the caret there, and a sketch sent from the editor's window should still show).
+  let livePushed = ''; let liveNow = '';
+  const liveTyped = (t: string) => { liveNow = t; };
+  watch(fxSketch, v => { if (!liveFocused.value || liveNow === livePushed) { liveText.value = v; livePushed = liveNow = v; } });
 
   // ---- the editor popup: the Editors panel (monitors and all) in a window of its own on the
   // laptop screen, or in a box over the picture when popups are blocked. Same page, same Hydra
@@ -353,7 +357,7 @@
     } else if (type === 'cue') {
       // Option+digit in the editor's window: the sketch playing here has that cue (hyv's play library)
       const lib = hydraRenderer && (hydraRenderer as any).playLib;
-      if (lib) lib.press(event.data.n);
+      if (lib) lib.press(event.data.n, { immediate: !!event.data.immediate });
     }
   };
 
@@ -589,10 +593,16 @@
 
   function reportInActorState (state) {
     inActState = state;
+    // a cue from a recording, pressed at the moment it started when recorded
+    state.pressCue = (n) => { const lib = hydraRenderer && (hydraRenderer as any).playLib; if (lib) lib.press(n, { immediate: true }); };
   }
+  // the InAct recorder hears this stage's cues
+  const cueHeard = new WeakSet();
 
   function evalDone (hydraRenderer, text, timeB4) {
     console.log(`Stage evalDone ${timeB4}`);
+    const lib = hydraRenderer && hydraRenderer.playLib;
+    if (lib && lib.onCue && !cueHeard.has(hydraRenderer)) { cueHeard.add(hydraRenderer); lib.onCue((n) => { if (inActState && inActState.cueDone) inActState.cueDone(n); }); }
     if (inActState && inActState.evalDone) inActState.evalDone(hydraRenderer, text, timeB4);
     if (panelParams.quad) hydraRenderer.synth.render();
   }
@@ -662,6 +672,7 @@
         :stage="runLive"
         :text="liveText"
         @focus-changed="v => liveFocused = v"
+        @text-changed="liveTyped"
         @hide="showLive(false)"
       />
     </div>
