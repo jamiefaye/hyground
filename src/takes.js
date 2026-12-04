@@ -101,6 +101,16 @@ function unique (base, taken) {
  * takes: Map(cue -> { parts: [{ key, points, int }] }); valueText(key) -> the param's home value as
  * text (the knob where it stands); source: the sketch, so no name collides with one of its own.
  */
+/** What a cue asks of the play library, from a take: {} or some of { loop: true, beats, quant }. */
+export function cueOptions (take) {
+  const o = {};
+  if (take && take.loop) o.loop = true;
+  if (take && take.beats > 0) o.beats = take.beats;
+  if (take && (take.quant > 0 || take.quant === 'song')) o.quant = take.quant;
+  return o;
+}
+const optionsText = (o) => { const k = Object.keys(o); return k.length ? `, { ${k.map(n => `${n}: ${typeof o[n] === 'string' ? `'${o[n]}'` : o[n]}`).join(', ')} }` : ''; };
+
 export function bakeTakes (takes, valueText, source = '') {
   const cues = [...takes].filter(([, t]) => t && t.parts && t.parts.length).sort((a, b) => a[0] - b[0]);
   if (!cues.length) return null;
@@ -118,7 +128,7 @@ export function bakeTakes (takes, valueText, source = '') {
       series.push(`const ${s} = series([${formatPoints(part.points, part.int)}])`);
       plays.push(`play(${s}, ${paramOf.get(part.key)})`);
     }
-    lines.push(`cue(${n}, () => { ${plays.join('; ')} })`);
+    lines.push(`cue(${n}, () => { ${plays.join('; ')} }${optionsText(cueOptions(take))})`);
   }
   return { block: [HEAD, NOTE, ...params, ...series, ...lines, END].join('\n'), paramOf };
 }
@@ -150,7 +160,7 @@ const callOf = (node, name, argc) => (node && node.type === 'CallExpression' && 
 
 /**
  * A block body as this file writes it: { params: Map(name -> { value, raw }), series: Map(name -> points),
- * cues: [{ n, plays: [{ series, param }] }] }. Anything else in it (a hand has been at it: a loop(), a
+ * cues: [{ n, plays: [{ series, param }], loop?, beats?, quant? }] }. Anything else in it (a hand has been at it: a loop(), a
  * function, another statement) gives null, and the block is then left in the sketch as written.
  */
 export function parseTakes (body) {
@@ -168,9 +178,21 @@ export function parseTakes (body) {
       }
       return null;
     }
-    const c = st.type === 'ExpressionStatement' ? callOf(st.expression, 'cue', 2) : null;
+    const c = st.type === 'ExpressionStatement' ? (callOf(st.expression, 'cue', 2) || callOf(st.expression, 'cue', 3)) : null;
     if (!c) return null;
     const n = numberOf(c[0]); const fn = c[1];
+    // the options, as written above: { loop: true, beats: 4, quant: 4 }, any of them
+    const opts = {};
+    if (c[2]) {
+      if (c[2].type !== 'ObjectExpression') return null;
+      for (const pr of c[2].properties) {
+        const name = pr.type === 'Property' && !pr.computed && pr.key.type === 'Identifier' ? pr.key.name : null;
+        if (name === 'loop' && pr.value.type === 'Literal' && pr.value.value === true) opts.loop = true;
+        else if ((name === 'beats' || name === 'quant') && numberOf(pr.value) > 0) opts[name] = numberOf(pr.value);
+        else if (name === 'quant' && pr.value.type === 'Literal' && pr.value.value === 'song') opts.quant = 'song';
+        else return null;
+      }
+    }
     if (!Number.isInteger(n) || fn.type !== 'ArrowFunctionExpression' || fn.params.length || fn.body.type !== 'BlockStatement') return null;
     const plays = [];
     for (const ps of fn.body.body) {
@@ -178,7 +200,7 @@ export function parseTakes (body) {
       if (!a || a[0].type !== 'Identifier' || a[1].type !== 'Identifier') return null;
       plays.push({ series: a[0].name, param: a[1].name });
     }
-    cues.push({ n, plays });
+    cues.push({ n, plays, ...opts });
   }
   for (const c of cues) for (const p of c.plays) if (!series.has(p.series) || !params.has(p.param)) return null;
   return { params, series, cues };
@@ -256,7 +278,7 @@ export function ingestTakes (text, parmFn) {
   }
   const takes = new Map();
   for (const c of parsed.cues) {
-    takes.set(c.n, { parts: c.plays.map(p => { const k = controlOf.get(p.param); return { key: k.key, slot: k.slot, points: parsed.series.get(p.series), int: k.curve === 'int' }; }) });
+    takes.set(c.n, { ...cueOptions(c), parts: c.plays.map(p => { const k = controlOf.get(p.param); return { key: k.key, slot: k.slot, points: parsed.series.get(p.series), int: k.curve === 'int' }; }) });
   }
   const mapPos = p => {
     const q = p >= split.end ? p - (split.end - split.start) : Math.min(p, split.start);

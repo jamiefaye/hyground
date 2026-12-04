@@ -543,6 +543,16 @@ export async function installParm (options = {}) {
       if (at[1] === row.step[1] && d.page < n) d.setPage(d.page + 1);
     } else if (at[1] <= n) d.setPage(at[1]);
   });
+  /** Hydra's clock as last seen here: { time, bpm, beat, live, song }. A song running on the MIDI clock gives the tempo and the beat instead (song true). With no Hydra reading a knob in this window (live false) it is this window's own clock at the last bpm seen. */
+  parm.clock = () => {
+    const live = now() - clock.at < 200;
+    const time = live ? clock.time : now() / 1000;
+    // a song on the MIDI clock: its tempo while the pulses come, its beat while it runs
+    const mc = midi.clock; const t = now();
+    const bpm = mc && mc.fresh(t) ? mc.bpm : clock.bpm;
+    const song = !!(mc && mc.following(t));
+    return { time, bpm, beat: song ? mc.beat(t) : time * bpm / 60, live, song, source: song ? mc.source : null };
+  };
   parm.gesture = {
     /** Start a capture on a slot: it ends by itself after `beats` beats (or at stop()) and plays from then on. */
     start (slot, { beats = 4, steps = 8, int = false } = {}) {

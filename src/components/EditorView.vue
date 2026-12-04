@@ -11,8 +11,8 @@
   import { describeControls, formatValue, parmSketch, touchParm } from '../Parm.js';
   import { bakeSketch, BEATS, ingest, orphanPrelude, remembers, splitBaked, STEPS } from '../gesture.js';
   import { portal } from 'hydra-synth/src/lib/windows.js';
-  import { createTimeline, fromPairs, toPairs, trim } from 'strips';
-  import { bakeTakes, createRecorder, CUES, cuesInText, firstFree, ingestTakes, measure, paramText, splitTakes } from '../takes.js';
+  import { beatsRuler, createTimeline, fromPairs, secondsRuler, toPairs, trim } from 'strips';
+  import { cueOptions, bakeTakes, createRecorder, CUES, cuesInText, firstFree, ingestTakes, measure, paramText, splitTakes } from '../takes.js';
   import { createPlay } from 'hydra-synth/extensions/play';
   import InActorPanel from './InActorPanel.vue';
   import { RandomHydra } from '../RandomHydra.js';
@@ -519,7 +519,7 @@
     const parts = take.parts.map(p => ({ ...p, points: toPairs((byId.get(p.key) || { points: [] }).points) })).filter(p => p.points.length >= 2);
     pushUndo();
     stopTakes();
-    if (parts.length) { takes.value.set(n, { parts, dur: Math.max(...parts.map(p => measure(p.points).dur)) }); noteTake(n); } else { takes.value.delete(n); noteTake(n, true); }
+    if (parts.length) { takes.value.set(n, { ...cueOptions(take), parts, dur: Math.max(...parts.map(p => measure(p.points).dur)) }); noteTake(n); } else { takes.value.delete(n); noteTake(n, true); }
     takeLog(`cue ${n}: ${label}; ${parts.length ? describeTake({ parts }) : 'nothing left'}`);
     say(`cue ${n}: ${label} (undo takes it back)`);
     drawGraph();
@@ -541,6 +541,8 @@
       if (!timeline) timeline = createTimeline(graphEl.value, { onEdit: graphEdit, onSelection: (sl) => { graphSel.value = sl; }, tool: graphTool.value });
       window.hygGraph = timeline;   // the graph last drawn, for the console and for tests
       // the same cue again (an edit, an undo): the zoom and scroll stay where they are
+      const shown = takes.value.get(shownCue.value);   // stretched to beats: the ruler counts them
+      timeline.setRuler(shown && shown.beats > 0 && shown.dur > 0 ? beatsRuler({ beat: shown.dur / shown.beats }) : secondsRuler());
       timeline.setTracks(graphTracks(), { fit: fresh || drawnCue !== shownCue.value });
       drawnCue = shownCue.value;
     });
@@ -557,6 +559,8 @@
     shownCue.value = n;
     if (same) drawGraph();   // the same cue recorded over: the watch below would not see a change
   }
+  // The playhead is where the cue's players are in the take: stretched to beats, going round, or
+  // not started yet (waiting for its beat). An overdub's players have no cue: by the clock, as recorded.
   function runPlayhead (n) {
     if (!timeline || shownCue.value !== n) return;
     const take = takes.value.get(n); const from = seconds();
@@ -565,8 +569,12 @@
     const step = () => {
       headRaf = 0;
       if (!timeline) return;
-      const t = seconds() - from;
-      if (!take || t > take.dur) { timeline.setPlayhead(null); return; }
+      const c = takePlay.cues.get(n); const p = c && c.live.find(q => !q.done);
+      let t = seconds() - from;
+      if (c && c.due !== null) t = null;
+      else if (p) { t = p.phrase && p.phrase.beats ? p.pos : seconds() - p.start; if (p.phrase && p.how && p.how.span && !p.how.count) t %= p.phrase.span; }
+      else if (c && (c.live.length || !take)) { timeline.setPlayhead(null); return; }
+      if (!take || (t !== null && t > take.dur + 0.05)) { timeline.setPlayhead(null); return; }
       timeline.setPlayhead(t);
       headRaf = w.requestAnimationFrame(step);
     };
@@ -635,7 +643,7 @@
   // armed one when it has a take, else the one last recorded, run or clicked
   const targetCue = computed(() => (takes.value.has(armed.value) ? armed.value : takes.value.has(shownCue.value) ? shownCue.value : 0));
   function recButton () {
-    if (armed.value === 0 && !lastTouched) { say('turn a knob first: the loop records the knob last touched', 4000); return; }
+    if (armed.value === 0 && !lastTouched) { say('turn a knob first: array records the knob last touched', 4000); return; }
     toggleGesture(lastTouched, false);
   }
   function clearCue () {
@@ -671,7 +679,7 @@
     if (n !== 0 && textCues.value.has(n) && !takes.value.has(n)) { say(`cue ${n} is the sketch's own (cue(${n}, ...) in its text)`); return; }
     armed.value = n;
     showCue(n);
-    if (n === 0) say('g on a cell records a loop on the beat grid', 4000);
+    if (n === 0) say('array: g on a cell records that knob as a loop on the beat grid', 4000);
     else say(takes.value.has(n) ? `cue ${n} armed: g adds to the take that is there (clear it first to start again)` : `cue ${n} armed: g records`, 4000);
   }
   function sampleTake () {
@@ -754,7 +762,7 @@
     const dur = Math.max(...parts.map(p => measure(p.points).dur));
     const points = parts.reduce((sum, p) => sum + measure(p.points).count, 0);
     pushUndo();
-    takes.value.set(n, { parts, dur });
+    takes.value.set(n, { ...cueOptions(takes.value.get(n)), parts, dur });   // recorded over: the cue keeps how it plays
     takeLog(`cue ${n}: ${added || 'recorded'}; ${describeTake({ parts })}`);
     reprieve.value = null;
     noteTake(n);
@@ -763,16 +771,44 @@
     if (!added) armed.value = firstFree(cuesTaken(), n);   // after an overdub the cue stays armed: another pass adds more
   }
   // Playback while parmed: one player to a knob on this window's clock, written through setKnob
-  const takePlay = createPlay({ now: seconds, warn: (...a) => console.warn('take:', ...a) });
+  const hydraClock = () => (window.parm && window.parm.clock ? window.parm.clock() : { bpm: 60, beat: seconds(), live: false });
+  const takePlay = createPlay({ now: seconds, bpm: () => hydraClock().bpm, beat: () => hydraClock().beat, warn: (...a) => console.warn('take:', ...a) });
+  const cued = new Map();              // cue -> the take its players were set up for (a changed take is set up again)
+  const going = ref(new Map());        // cue -> 'waiting' | 'playing', for the strip
+  function noteGoing () {
+    const now = new Map();
+    for (const n of takePlay.cues.keys()) { const st = takePlay.state(n); if (st) now.set(n, st); }
+    const was = going.value;
+    if (now.size !== was.size || [...now].some(([n, st]) => was.get(n) !== st)) going.value = now;
+  }
   const takeParams = new Map();   // slot -> param (so a second take on a knob takes over from the first)
   let takeTimer = null;
   function stopTakes () {
-    takePlay.reset(); takeParams.clear();
+    takePlay.reset(); takeParams.clear(); cued.clear(); noteGoing();
     if (takeTimer) { clearInterval(takeTimer); takeTimer = null; }
   }
+  // A cue pressed. Its take plays through the play library's own cue, so loop, beats and quant here
+  // are the baked sketch's exactly: a looping cue pressed again stops, a quantised one waits for its beat.
   function fireTake (n, into = null) {
     const take = takes.value.get(n);
     if (!take || !parmed.value) return false;
+    if (into) startPlays(take, into);
+    else {
+      setUpCue(n, take);
+      const was = takePlay.state(n);
+      takePlay.press(n);
+      const st = takePlay.state(n);
+      const how = Object.entries(cueOptions(take)).map(([k, v]) => `${k} ${v}`).join(', ');
+      takeLog(`cue ${n}: ${was && take.loop ? 'stopped' : st === 'waiting' ? `waiting for beat ${takePlay.cues.get(n).due}` : 'run'} (${describeTake(take)}${how ? '; ' + how : ''})`);
+      if (st === 'waiting') say(`cue ${n}: starts on the beat`, 2000);
+    }
+    noteGoing();
+    showCue(n);
+    nextTick(() => nextTick(() => runPlayhead(n)));
+    runTakeTimer();
+    return true;
+  }
+  function startPlays (take, into) {
     for (const part of take.parts) {
       const c = parmed.value.controls.find(k => k.slot === part.slot);
       if (!c) continue;
@@ -785,11 +821,40 @@
       });
       if (into) into.players.set(c.slot, player);
     }
-    if (!into) takeLog(`cue ${n}: run (${describeTake(take)})`);
-    showCue(n);
-    nextTick(() => nextTick(() => runPlayhead(n)));
-    if (!takeTimer) takeTimer = setInterval(() => { takePlay.tick(); if (!takePlay.players.size) { clearInterval(takeTimer); takeTimer = null; } }, 16);
-    return true;
+  }
+  // ---- how a cue plays: loop, stretched to beats, started on the beat. Changes go through undo like any other.
+  const targetTake = computed(() => takes.value.get(targetCue.value) || null);
+  const beatsNow = () => { const t = targetTake.value; return t ? (t.dur * hydraClock().bpm / 60).toFixed(1) : '0'; };   // as recorded, at the tempo now
+  const launchOf = t => (t && t.quant === 'song' ? 'song' : !t || !(t.quant > 0) ? 'now' : t.quant === 1 ? 'beat' : 'bar');
+  function setCue (change) {
+    const n = targetCue.value; const take = takes.value.get(n);
+    if (!take || recording.value) return;
+    const next = { ...take, ...change };
+    if (next.quant !== 'song' && next.quant > 1) next.quant = next.beats > 0 ? next.beats : 4;   // a bar is the cue's own length in beats, or four
+    pushUndo();
+    stopTakes();
+    takes.value.set(n, next); noteTake(n);
+    const o = cueOptions(next);
+    takeLog(`cue ${n}: now ${Object.keys(o).length ? Object.entries(o).map(([k, v]) => `${k} ${v}`).join(', ') : 'plays once, as recorded, at once'}`);
+    if (n === shownCue.value) drawGraph();
+  }
+  const setLaunch = v => setCue({ quant: v === 'song' ? 'song' : v === 'beat' ? 1 : v === 'bar' ? 4 : 0 });
+  // The song started or stopped (MIDI Start / Stop, from whatever is sending clock): the cues set to
+  // start with the song do, from the top, and their loops end with it.
+  function songEvent (ev) {
+    if (ev.type === 'tempo') return;
+    takeLog(`song ${ev.type}${ev.source ? ' from ' + ev.source : ''}${ev.bpm ? ` at ${ev.bpm.toFixed(1)} bpm` : ''}`);
+    if ((ev.type !== 'start' && ev.type !== 'stop') || !parmed.value || recording.value) return;
+    const mine = [...takes.value].filter(([, t]) => t.quant === 'song');
+    if (!mine.length) return;
+    for (const [n, take] of mine) setUpCue(n, take);
+    takePlay.song(ev.type);
+    noteGoing();
+    if (ev.type === 'start') { const n = mine.some(([k]) => k === shownCue.value) ? shownCue.value : mine[0][0]; showCue(n); nextTick(() => nextTick(() => runPlayhead(n))); runTakeTimer(); }
+  }
+  function setUpCue (n, take) { if (cued.get(n) !== take) { takePlay.cue(n, () => startPlays(take, null), cueOptions(take)); cued.set(n, take); } }
+  function runTakeTimer () {
+    if (!takeTimer) takeTimer = setInterval(() => { takePlay.tick(); noteGoing(); if (!takePlay.players.size && !going.value.size) { clearInterval(takeTimer); takeTimer = null; } }, 16);
   }
   // Option+digit, by the physical key, before the editor or a Hydra in this window sees it. A take of this
   // parm session plays here. Any other cue belongs to the sketch: a Hydra in this window hears the key
@@ -808,7 +873,7 @@
     e.preventDefault();   // not a character for the editor
     if (!props.stage) stageChannel.postMessage({ type: 'cue', n });
   }
-  const cueClass = n => ({ armed: armed.value === n, filled: takes.value.has(n), theirs: textCues.value.has(n) && !takes.value.has(n), rec: recording.value && armed.value === n });
+  const cueClass = n => ({ armed: armed.value === n, filled: takes.value.has(n), theirs: textCues.value.has(n) && !takes.value.has(n), rec: recording.value && armed.value === n, going: going.value.get(n) === 'playing', waiting: going.value.get(n) === 'waiting' });
   // A click with the other finger (right-click) on a cue's button runs it and leaves the arming alone; so does a double-click, which arms it on the way: a take plays, the sketch's own cue goes the way its key does
   function runCue (n, evt) {
     if (recording.value || (evt && evt.shiftKey)) return;
@@ -821,8 +886,9 @@
     if (textCues.value.has(n)) return `cue ${n}: the sketch's own. Option+${n % 10} or a right-click runs it`;
     return `cue ${n}: empty. Click arms it; g records`;
   };
-  let touchUnlisten = null;
+  let touchUnlisten = null; let songUnlisten = null;
   function watchTouches () {
+    if (!songUnlisten && window.midi && window.midi.clock) songUnlisten = window.midi.clock.on(songEvent);
     if (touchUnlisten || !window.midi) return;
     touchUnlisten = window.midi.onEvent((ev) => {
       if (ev.type !== 'cc' || !parmed.value || !window.parm) return;
@@ -1063,18 +1129,23 @@
     <span v-if="parmed" class="parm-actions">
       <span v-if="gestNote" class="parm-note">{{ gestNote }}</span>
       <span class="cue-strip">
-        <button class="cue" :class="{ armed: armed === 0 }" title="g on a cell (or after turning a knob) records a loop on the beat grid, baked as a Hydra array" @click="arm(0)">loop</button>
+        <button class="cue" :class="{ armed: armed === 0 }" title="Array: g on a cell (or after turning a knob) records that one knob for a set number of beats; it then repeats on the beat grid and bakes as a plain Hydra array, which stock Hydra plays" @click="arm(0)">array</button>
         <button v-for="n in CUES" :key="n" class="cue" :class="cueClass(n)" :title="cueTitle(n)" @click="arm(n, $event)" @contextmenu.prevent="runCue(n)" @dblclick="runCue(n, $event)">{{ n % 10 }}</button>
       </span>
       <span class="cue-acts">
-        <button :class="{ rec: recording }" :title="recording ? 'End the recording (g)' : armed === 0 ? 'Record a loop on the knob last touched (g)' : `Record a take to cue ${armed} (g): turn knobs, then stop`" @click="recButton">{{ recording ? 'stop' : 'rec' }}</button>
-        <button :disabled="!targetCue || recording" :title="targetCue ? `Play cue ${targetCue} (Option+${targetCue % 10})` : 'No take to play yet'" @click="runCue(targetCue)">run{{ targetCue ? ' ' + targetCue % 10 : '' }}</button>
+        <button :class="{ rec: recording }" :title="recording ? 'End the recording (g)' : armed === 0 ? 'Record the knob last touched as an array loop (g)' : `Record a take to cue ${armed} (g): turn knobs, then stop`" @click="recButton">{{ recording ? 'stop' : 'rec' }}</button>
+        <button :disabled="!targetCue || recording" :title="targetCue ? `Play cue ${targetCue} (Option+${targetCue % 10})` : 'No take to play yet'" @click="runCue(targetCue)">{{ targetTake && targetTake.loop && going.has(targetCue) ? 'stop' : 'run' }}{{ targetCue ? ' ' + targetCue % 10 : '' }}</button>
         <button :disabled="!targetCue || recording" :title="targetCue ? `Clear cue ${targetCue}; undo brings it back` : 'No take to clear'" @click="clearCue">clear{{ targetCue ? ' ' + targetCue % 10 : '' }}</button>
+        <template v-if="targetTake">
+          <button :class="{ on: targetTake.loop }" :disabled="recording" :title="`Cue ${targetCue} goes round until it is pressed again (every knob together, over the take's whole length)`" @click="setCue({ loop: !targetTake.loop })">loop</button>
+          <label :title="`Stretch cue ${targetCue} to a number of beats; it then follows bpm. As recorded it is ${beatsNow()} beats at the tempo now`">fit <select :value="targetTake.beats || 0" :disabled="recording" @change="setCue({ beats: +$event.target.value })"><option :value="0">free</option><option v-for="b in BEATS" :key="b" :value="b">{{ b }}</option></select></label>
+          <label :title="`When cue ${targetCue} starts after it is pressed: at once, on the next beat, on the next bar (a multiple of its own length in beats; four when it is free), or song: by itself when the song starts (a MIDI Start from whatever sends clock), stopping with it`">start <select :value="launchOf(targetTake)" :disabled="recording" @change="setLaunch($event.target.value)"><option value="now">now</option><option value="beat">beat</option><option value="bar">bar</option><option value="song">song</option></select></label>
+        </template>
         <button :disabled="!undoN || recording" title="Undo the last change to the takes" @click="undoTakes">undo</button>
         <button :disabled="!redoN || recording" title="Redo" @click="redoTakes">redo</button>
       </span>
       <template v-if="armed === 0">
-        <label title="Gesture loop length in beats (g on a cell records one)">beats <select v-model.number="gestBeats"><option v-for="b in BEATS" :key="b" :value="b">{{ b }}</option></select></label>
+        <label title="Length of the next array loop in beats (g on a cell records one)">beats <select v-model.number="gestBeats"><option v-for="b in BEATS" :key="b" :value="b">{{ b }}</option></select></label>
         <label title="Array steps per beat in the baked gesture">steps <select v-model.number="gestSteps"><option v-for="n in STEPS" :key="n" :value="n">{{ n }}</option></select></label>
       </template>
       <template v-if="reprieve">
@@ -1131,6 +1202,8 @@
 .cue-strip { margin-left: 4px; }
 .parm-actions .cue-strip button.cue { margin-left: 1px; padding: 0 5px; color: #888; border-color: #555; }
 .parm-actions .cue-strip button.cue.filled { color: #111; background: #6cf; border-color: #6cf; }
+.parm-actions .cue-strip button.cue.going { box-shadow: inset 0 -3px 0 #3c6; }      /* playing (a loop going round) */
+.parm-actions .cue-strip button.cue.waiting { box-shadow: inset 0 -3px 0 #fc6; }    /* pressed, waiting for its beat */
 .parm-actions .cue-strip button.cue.theirs { color: #6cf; border-style: dashed; }
 .parm-actions .cue-strip button.cue.armed { box-shadow: 0 0 0 2px #fc6; color: #fff; }
 .parm-actions .cue-strip button.cue.filled.armed { color: #111; box-shadow: 0 0 0 2px #f93; }   /* a take is there: g adds to it */
