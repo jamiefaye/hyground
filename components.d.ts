@@ -32,6 +32,7 @@ declare module 'vue' {
     ILetsIconsBoxRefreshAltRight: typeof import('~icons/lets-icons/box-refresh-alt-right')['default']
     Image: typeof import('./src/components/Image.vue')['default']
     IMdiCogOutline: typeof import('~icons/mdi/cog-outline')['default']
+    IMdiFilmstrip: typeof import('~icons/mdi/filmstrip')['default']
     IMdiFullscreen: typeof import('~icons/mdi/fullscreen')['default']
     IMdiFullscreenExit: typeof import('~icons/mdi/fullscreen-exit')['default']
     IMdiHelpCircleOutline: typeof import('~icons/mdi/help-circle-outline')['default']

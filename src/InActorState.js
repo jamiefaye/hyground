@@ -42,8 +42,17 @@ class InActorState {
     let hydra;
     this.recordA.push(snapshot)
     this.statusObj.hasrecord = true;
+    this.liveChanged()
     beep()
   }
+
+  // The live log (recordA: every sketch that came up, with its time and cues) has grown:
+  // whoever keeps it (onLive is theirs) is told
+  liveChanged ()
+  {
+    if (this.onLive) { try { this.onLive(this.recordA) } catch (err) { console.warn('[inact] onLive', err) } }
+  }
+
 
   evalDone (hydraRenderer, text, timeB4) {
     const outA = []
@@ -83,7 +92,7 @@ class InActorState {
   doLoad (e)
   {
     const asText = this.recordingToText();
-    this.loadPlayer(asText);
+    this.loadPlayer(asText);   // a show with no file yet
 
   }
 
@@ -273,9 +282,7 @@ class InActorState {
     const file = await fhand.getFile();
     const text = await readFile(file);
 
-    this.loadPlayer(text);
-
-    this.statusObj.filename = file.name;
+    this.loadPlayer(text, { handle: fhand, name: file.name });
   }
 
 
@@ -294,11 +301,15 @@ class InActorState {
     if (!last || !last.timeStamp) return
     if (!last.cues) last.cues = []
     last.cues.push({ n, at: Math.max(0, (Date.now() - last.timeStamp) / 1000) })
+    this.liveChanged()
   }
 
 
-  loadPlayer (text) {
+  loadPlayer (text, file = null) {
 
+    const before = this.snapshot()
+    this.fileHandle = file ? file.handle : null
+    this.statusObj.filename = file ? file.name : ''
     this.playA = [];
     // None of the new file's sketches is up yet: the first play or step forward shows the first one
     // (the index stood at 0, so they went to the second and the first waited for the loop to come round)
@@ -308,15 +319,163 @@ class InActorState {
     const aSize = textA.length
     if (aSize > 0 && textA[0].startsWith('{"code":'))
     {
-      return this.loadJSONBase64(textA)
+      return this.loadJSONBase64(textA, before)
     }
     this.playA = parseInAct(text)
     this.statusObj.hasplay = this.playA.length > 0;
+    this.statusObj.dirty = !file && this.playA.length > 0
+    this.listChanged(before)
+  }
+
+
+  // ---- the show as a document: the list, the file it came from, whether it has changed since ----
+
+  snapshot ()
+  {
+    return { list: this.playA, handle: this.fileHandle || null, filename: this.statusObj.filename || '', dirty: !!this.statusObj.dirty }
+  }
+
+
+  // A snapshot put back (an undo): the list, and the file it belonged to
+  restore (snap)
+  {
+    this.setList(snap.list)
+    this.fileHandle = snap.handle
+    this.statusObj.filename = snap.filename
+    this.statusObj.dirty = snap.dirty
+  }
+
+
+  // An empty show with no file. What is on screen stays; the player stops.
+  newShow ()
+  {
+    const before = this.snapshot()
+    this.clearTimer()
+    if (this.cuesOff) this.cuesOff()
+    this.realTimePlayback = false; this.statusObj.playing = false
+    this.pausedLeft = undefined; this.holding = false
+    this.playA = []; this.playerIndex = -1
+    this.fileHandle = null
+    this.statusObj.filename = ''; this.statusObj.dirty = false
+    this.statusObj.hasplay = false; this.statusObj.playerIndex = ''
+    this.updateCountDownClock()
+    this.listChanged(before)
+  }
+
+
+  // Save: back to the file the show came from or was last saved to; with none, Save As
+  async save (e)
+  {
+    if (!this.fileHandle) return this.savePlayer(e)
+    try {
+      if (!(await verifyPermission(this.fileHandle, true))) return
+      await writeFile(this.fileHandle, this.playerToText())
+      this.statusObj.dirty = false
+    } catch (ex) {
+      console.error('InAct: unable to save the file', ex)
+    }
+  }
+
+
+  // ---- the player's list seen and changed from outside (the film strip) ----
+
+  // The list is another one: whoever shows it (onList is theirs) is told
+  // (`before` is the snapshot of the show it takes the place of: theirs to keep for an undo)
+  listChanged (before)
+  {
+    if (this.onList) { try { this.onList(this.playA, before) } catch (err) { console.warn('[inact] onList', err) } }
+  }
+
+
+  // How long an entry stays when played: its own time, the default without one, never past the maximum
+  durOf (entry)
+  {
+    let dur = entry && entry.dur
+    if (!(dur > 0)) dur = Number(this.statusObj.defaultDur) || this.defaultDuration
+    if (this.statusObj.maxDur && dur > this.statusObj.maxDur) dur = this.statusObj.maxDur
+    return dur
+  }
+
+
+  // Where the player is: { index, at } with `at` seconds into the sketch that is up (it stands
+  // still while paused, and at the sketch's end during a hold). null with none of the list up.
+  position ()
+  {
+    const entry = this.playA[this.playerIndex]
+    if (!entry) return null
+    const dur = this.durOf(entry)
+    const left = this.realTimePlayback ? (this.blastOffTime - Date.now()) / 1000 : (this.pausedLeft || 0) / 1000
+    return { index: this.playerIndex, at: Math.max(0, Math.min(dur, dur - left)) }
+  }
+
+
+  // Straight to entry i, as a step does
+  jumpTo (e, i)
+  {
+    if (!this.playA[i]) return
+    this.playerIndex = i
+    this.loadAtIndex(e, 'step')
+  }
+
+
+  // The list after an edit (entries moved, taken out, put in, retimed). The sketch that is up
+  // stays up and the index follows it to wherever it now stands; if it was taken out, the index
+  // is the entry before its place, so the next step shows what now stands there. A change to how
+  // long the sketch that is up stays takes effect at once.
+  setList (list)
+  {
+    const before = this.playA
+    const cur = before[this.playerIndex]
+    const elapsed = cur ? this.position().at : 0
+    this.playA = list.slice()
+    if (cur) {
+      const at = this.playA.indexOf(cur)
+      const there = this.playA[this.playerIndex]
+      if (at >= 0) this.playerIndex = at
+      else if (there && (there.sketch === cur.sketch || this.playA.length === before.length)) {
+        // changed where it stands (retimed, a cue moved, split, another sketch kept in its place): a new time counts from now on
+        if (this.durOf(there) !== this.durOf(cur)) {
+          const left = Math.max(0.05, this.durOf(there) - elapsed)
+          if (this.realTimePlayback) this.startTimer(left); else this.pausedLeft = left * 1000
+        }
+      } else this.playerIndex = Math.min(this.playerIndex, this.playA.length) - 1 // taken out: the one before its place
+    }
+    this.statusObj.hasplay = this.playA.length > 0
+    this.statusObj.dirty = true
+    this.statusObj.playerIndex = this.playerIndex >= 0 ? this.playerIndex.toString() : ''
+  }
+
+
+  // The show as an InAct file
+  playerToText ()
+  {
+    return writeInAct(this.playA)
+  }
+
+
+  // Save As: a file of the user's choosing, which becomes the show's file
+  async savePlayer (e)
+  {
+    let fileHandle
+    try {
+      fileHandle = await getNewFileHandle((e && e.view) || window)
+    } catch (ex) {
+      if (ex.name !== 'AbortError') console.error('InAct: could not open the file picker', ex)
+      return
+    }
+    try {
+      await writeFile(fileHandle, this.playerToText())
+      this.fileHandle = fileHandle
+      this.statusObj.filename = fileHandle.name
+      this.statusObj.dirty = false
+    } catch (ex) {
+      console.error('InAct: unable to save the file', ex)
+    }
   }
 
 
   // Load a file in the JSON, base64 encoded scheme Olivia sent me for the archive.
-  loadJSONBase64 (textA)
+  loadJSONBase64 (textA, before)
   {
     for (let ix = 0; ix < textA.length; ++ix) {
       let aLine
@@ -341,6 +500,8 @@ class InActorState {
     }
     this.playerIndex = -1
     this.statusObj.hasplay = this.playA.length > 0;
+    this.statusObj.dirty = false
+    this.listChanged(before)
     //	this.recordA = this.playA; // Used to export compressed hydra to uncompressed hydra.
 
   }
@@ -363,9 +524,7 @@ class InActorState {
     this.cuesOff = scheduleCues(entry, n => { if (this.pressCue) this.pressCue(n) })
     this.shownAt = Date.now()
     this.holding = false
-    let dur = entry.dur
-    if (!(dur > 0)){dur = this.statusObj.defaultDur}
-    if (this.statusObj.maxDur && dur > this.statusObj.maxDur) dur = this.statusObj.maxDur;
+    const dur = this.durOf(entry)
     if (this.realTimePlayback)
     {
       this.clearTimer()

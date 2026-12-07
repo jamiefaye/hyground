@@ -117,3 +117,53 @@ test('cues pressed while recording are written with their sketch and pressed aga
   st.doStepForward(); mock.timers.tick(200); assert.equal(pressed.length, n, 'the first sketch\'s cues do not fire under the second');
   mock.timers.reset();
 });
+
+test('the film strip: where the player is, a jump, and an edited list', () => {
+  mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 5_000_000 });
+  const shown = []; const info = { defaultDur: 2, maxDur: 0, holdDur: 0 };
+  const st = new InActorState(s => shown.push(s), info);
+  let told = 0; st.onList = () => told++;
+  st.loadPlayer('//+ 10\nA\n\n\n\n//+ 20\nB\n\n\n\n//+ 30\nC\n\n\n\nD\n');
+  assert.equal(told, 1);
+  assert.equal(st.position(), null);
+  st.doPlay(); mock.timers.tick(4000);
+  assert.deepEqual(st.position(), { index: 0, at: 4 });
+  st.jumpTo(null, 2); mock.timers.tick(1000);
+  assert.deepEqual(shown, ['A', 'C']); assert.deepEqual(st.position(), { index: 2, at: 1 });
+
+  // C moved to the front: it stays up, and the index follows it
+  const [a, b, c, d] = st.playA;
+  st.setList([c, a, b, d]);
+  assert.equal(st.playerIndex, 0); assert.deepEqual(shown, ['A', 'C']);
+  // C made shorter while it is up: it goes when the new time is over (5 s, 1 gone), then A
+  st.setList([{ ...c, dur: 5 }, a, b, d]);
+  mock.timers.tick(3900); assert.deepEqual(shown, ['A', 'C']);
+  mock.timers.tick(200); assert.deepEqual(shown, ['A', 'C', 'A']);
+  // A taken out while it is up: the next step is what now stands after its place
+  st.setList([st.playA[0], b, d]);
+  assert.equal(st.playerIndex, 0);
+  st.doStepForward(); assert.equal(shown[shown.length - 1], 'B');
+  assert.equal(st.playerToText().split('//+').length - 1, 3);
+  st.doPlay();
+  mock.timers.reset();
+});
+
+test('the show as a document: a new or loaded show hands over the one before, and edits mark it changed', () => {
+  const info = { defaultDur: 2 };
+  const st = new InActorState(() => {}, info);
+  const seen = []; st.onList = (list, before) => seen.push([list.length, before.list.length, before.filename]);
+  st.loadPlayer('A\n\n\n\nB\n', { handle: { name: 'show.txt' }, name: 'show.txt' });
+  assert.deepEqual([info.filename, info.dirty, info.hasplay], ['show.txt', false, true]);
+  st.setList(st.playA.slice(0, 1));
+  assert.equal(info.dirty, true);
+  const snap = st.snapshot();
+  st.newShow();
+  assert.deepEqual([st.playA.length, info.filename, info.dirty, info.hasplay], [0, '', false, false]);
+  assert.deepEqual(seen, [[2, 0, ''], [0, 1, 'show.txt']]);
+  st.restore(snap);
+  assert.deepEqual([st.playA.length, info.filename, info.dirty, st.fileHandle.name], [1, 'show.txt', true, 'show.txt']);
+  // a recording loaded is a show with no file, not yet saved
+  st.recordA = [{ timeStamp: 1000, sketch: 'C' }];
+  st.doLoad();
+  assert.deepEqual([info.filename, info.dirty], ['', true]);
+});

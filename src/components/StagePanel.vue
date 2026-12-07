@@ -54,6 +54,7 @@
     </v-tooltip>
   </v-row></v-col><v-col>
     <InActorPanel
+      source="stage"
       :report-in-actor-state="props.reportInActorState"
       :script="props.sketch"
       :update-script="props.updateScript"

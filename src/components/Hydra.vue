@@ -74,13 +74,22 @@ function stopAnimationTimer() {
 	if(frameTimerKey !== undefined) {
 		clearInterval(frameTimerKey);
 		frameTimerKey = undefined;
+		lastTickAt = 0;   // stopped: the time until it starts again is not the sketch's
 	}
 }
 
 
+// Each tick is given the time that really passed since the last one, not the interval asked
+// for. With a fixed 16.6 ms a frame that took longer (a rigged model skinned on the CPU, a big
+// stage) still moved Hydra's clock by 16.6 ms, so `time` ran slow and everything on it with it:
+// the same sketch clapped at speed in a small monitor and in slow motion on the stage.
+let lastTickAt = 0;
 function animationTick() {
+	const now = performance.now();
+	const dt = lastTickAt ? now - lastTickAt : frameTime;
+	lastTickAt = now;
 	if (h) {
-		h.tick(frameTime);
+		h.tick(dt);
 	}
 }
 

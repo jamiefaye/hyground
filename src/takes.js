@@ -84,9 +84,9 @@ export function formatPoints (points, int = false) {
   return out.join(', ');
 }
 
-const sanitize = s => { const t = String(s).replace(/[^A-Za-z0-9_$]/g, '_'); return t || 'k'; };
-const identifiersIn = text => new Set(String(text).match(/[A-Za-z_$][\w$]*/g) || []);
-function unique (base, taken) {
+export const sanitize = s => { const t = String(s).replace(/[^A-Za-z0-9_$]/g, '_'); return t || 'k'; };
+export const identifiersIn = text => new Set(String(text).match(/[A-Za-z_$][\w$]*/g) || []);
+export function unique (base, taken) {
   let name = base;
   for (let i = 2; taken.has(name); i++) name = `${base}_${i}`;
   taken.add(name);

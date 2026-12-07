@@ -878,7 +878,14 @@
     noteGoing();
     if (ev.type === 'start') { const n = mine.some(([k]) => k === shownCue.value) ? shownCue.value : mine[0][0]; showCue(n); nextTick(() => nextTick(() => runPlayhead(n))); runTakeTimer(); }
   }
-  function setUpCue (n, take) { if (cued.get(n) !== take) { takePlay.cue(n, () => startPlays(take, null), cueOptions(take)); cued.set(n, take); } }
+  // (a cue defined again stops what it had going, so a take changed while it plays, in the graph
+  // say, starts again from the top with the change in it)
+  function setUpCue (n, take) {
+    if (cued.get(n) === take) return;
+    const going = cued.has(n) && takePlay.state(n) === 'playing';
+    takePlay.cue(n, () => startPlays(take, null), cueOptions(take)); cued.set(n, take);
+    if (going) takePlay.press(n, { immediate: true });
+  }
   function runTakeTimer () {
     if (!takeTimer) takeTimer = setInterval(() => { takePlay.tick(); noteGoing(); if (!takePlay.players.size && !going.value.size) { clearInterval(takeTimer); takeTimer = null; } }, 16);
   }
@@ -1159,6 +1166,7 @@
       </v-row>
       </v-container>
       <InActorPanel
+        source="editor"
         :hidden="!filmOpen"
         :report-in-actor-state="reportInActorState"
         :script="sketch"
