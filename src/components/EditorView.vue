@@ -1138,6 +1138,9 @@
       </td>
     </template>
     <td>
+      <!-- one line: this view's own icons, then the record/play controls beside them (they drop to
+           a line of their own only where there is no room, as in a narrow editor beside its monitor) -->
+      <div class="ev-bar">
       <v-container fluid><v-row class="ga-1">
         <v-tooltip location="bottom" max-width="300" text="Load Random Example (Alt: Generate Code)">
           <template #activator="{ props: tooltipProps }">
@@ -1176,6 +1179,7 @@
         :script="sketch"
         :update-script="updater"
       />
+      </div>
 
       {{ title }}
     </td></tr></tbody></table>
@@ -1258,6 +1262,9 @@
 .editor-wrap.parmed :deep(.cm-content) { color: #999; }
 .editor-wrap.parmed :deep(.cm-line > span:not(.parm-cell)) { opacity: 0.55; }
 .editorview.live .editor-wrap.parmed :deep(.cm-content) { color: rgba(255, 255, 255, 0.6); }
+.ev-bar { display: flex; flex-wrap: wrap; align-items: center; }
+.ev-bar > .v-container { width: auto; max-width: 100%; margin: 0; flex: 0 1 auto; }
+.ev-bar > .v-container + .v-container { padding-left: 0; margin-left: 18px; }   /* the film icon is wider than its box: clear of the open icon */
 .parm-actions { position: absolute; top: 2px; right: 6px; z-index: 6; font: 12px monospace; }   /* above the live editor (5), or CodeMirror takes the clicks */
 .parm-actions label { background: #333; color: #ddd; padding: 0 4px; margin-left: 4px; }
 .parm-actions select { font: inherit; color: #ddd; background: #333; border: 1px solid #666; }

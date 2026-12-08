@@ -77,7 +77,9 @@ The application is a live coding environment for Hydra visual synthesis with col
 **Deploy to S3:**
 ```bash
 npm run build
-aws s3 sync dist/ s3://www.fentonia.com/hyg/
+aws s3 sync dist/ s3://www.fentonia.com/hyg/ --acl public-read
 ```
+
+The bucket has no policy: every object needs its own `--acl public-read` or CloudFront answers 403.
 
 The app uses the local hyv library which includes the vertex extension for 3D geometry, model loading, and WebGPU support.
