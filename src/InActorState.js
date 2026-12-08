@@ -119,6 +119,22 @@ class InActorState {
   }
 
 
+  // What made the player is going (a panel, a window): nothing of it runs on. Without this the
+  // timer went on pushing sketches from a player nothing showed.
+  dispose ()
+  {
+    this.clearTimer()
+    if (this.cuesOff) this.cuesOff()
+    if (this.countDownIntervalObject !== undefined)
+    {
+      clearInterval(this.countDownIntervalObject)
+      this.countDownIntervalObject = undefined
+    }
+    this.realTimePlayback = false
+    this.statusObj.playing = false
+  }
+
+
   startTimer (dur)
   {
     this.clearTimer()

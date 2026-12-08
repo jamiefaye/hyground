@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import {InActorState} from "../InActorState.js";
+import { createInActPlayer, newInfo } from '../inact-player.js';
 import {ref, type Ref, reactive, onMounted, onBeforeUnmount, nextTick, watch} from "vue"
 import { createFilmstrip } from 'strips';
 import { readPasted, writeInAct } from 'hydra-synth/extensions/inact/inact-format.js';
-import { openLiveLog, titleOf } from '../live-log.js';
+import { titleOf } from '../live-log.js';
 import { crunch, crunchSeries } from '../crunch.js';
 
   const props = defineProps({
@@ -11,14 +11,19 @@ import { crunch, crunchSeries } from '../crunch.js';
   	updateScript: Function,
   	reportInActorState: Function,
   	hidden: Boolean,
-  	source: String
+  	source: String,
+  	// The player this panel shows (inact-player.js). A stage hands in its own, which outlives the
+  	// panel (the row goes in fullscreen, the live editor closes) and may be shown by two panels at
+  	// once. With none the panel makes one that lasts as long as it does (an editor's, which stays
+  	// mounted and only hides).
+  	player: Object
 	}); 
 
-// holdDur: while playing, a sketch stays this long after the last touch of a parm control (0 = off)
-let info = reactive({countdown: " 0.0", playerIndex: "", defaultDur: 2.0, maxDur: 0.0, holdDur: 0.0, holding: false, filename: "", dirty: false, hasplay: false, hasrecord: false, playing: false});
-
-let state = new InActorState(props.updateScript, info);
-if (props.reportInActorState) props.reportInActorState(state);
+const own = !props.player;
+const player = props.player || createInActPlayer({ update: props.updateScript, source: props.source || 'page', info: reactive(newInfo()) });
+const { state, info, liveLog } = player;
+// a player handed in has been reported by whoever made it (its cues go where that one sends them)
+if (own && props.reportInActorState) props.reportInActorState(state);
 /*
 watch(()=>props.script,
 ()=>{
@@ -40,20 +45,19 @@ const stripEl = ref(null);
 const stripMode = ref(localStorage.getItem('hyg.inact.strip') === 'time' ? 'time' : 'scene');
 const stripNote = ref('');
 const stripSel = ref(null);
-const canUndo = ref(false); const canRedo = ref(false);
 let strip = null; let stripFrame = 0;
-const undoA = []; const redoA = [];
-const stacks = () => { canUndo.value = undoA.length > 0; canRedo.value = redoA.length > 0; };
-
-// What the stacks hold is the show as it stood (state.snapshot(): the list and its file), so
-// another show taking this one's place (new, open, a recording loaded) is a step like any other
-// and undo brings the old one back: nothing asks "discard changes?" in the middle of a set.
-const keep = (stack, snap) => { stack.push(snap); if (stack.length > 50) stack.shift(); };
-(state as any).onList = (list, before) => {
-	if (before && before.list.length) { keep(undoA, before); redoA.length = 0; }
-	stacks(); stripNote.value = ''; showAt = null;
-	if (strip && side.value === 'show') strip.setScenes(list);
+// The undo is the player's (another show taking this one's place is a step like any other, and
+// undo brings the old one back). This panel is one view of the player: it is told when the show
+// is replaced, when another view edits it and when live grows.
+const view = {
+	replaced: (list) => { stripNote.value = ''; showAt = null; if (strip && side.value === 'show') strip.setScenes(list); syncDur(); },
+	edited: (list) => { if (strip && side.value === 'show') strip.setScenes(list, { fit: false }); syncDur(); },
+	live: () => {
+		if (side.value !== 'live') return;
+		if (liveId.value === liveLog.id || !liveId.value) refreshSessions().then(() => showLive());
+	},
 };
+const unwatch = player.watch(view);
 
 // ---- live and show ----
 // The strip shows one of two rows. The show is the document: it changes only when someone means
@@ -65,10 +69,6 @@ const sessions = ref([]);
 const liveId = ref('');
 let liveScenes = [];
 let showAt = null;       // where the show's selection ended when the strip last showed it: a take goes in after it
-const liveLog = openLiveLog({ source: props.source || 'page' });
-liveLog.prune();
-const saveLive = () => { liveLog.flush(); };
-window.addEventListener('pagehide', saveLive);
 
 // a session's entries (sketches with the time each came up) as scenes: each stays until the next came up
 const scenesOf = (entries) => (entries || []).map((en, i) => ({
@@ -87,11 +87,6 @@ async function refreshSessions () {
 	sessions.value = await liveLog.list();
 	if (!sessions.value.some(m => m.id === liveId.value)) liveId.value = sessions.value.length ? sessions.value[0].id : '';
 }
-(state as any).onLive = (entries) => {
-	liveLog.write(entries);
-	if (side.value !== 'live') return;
-	if (liveId.value === liveLog.id || !liveId.value) refreshSessions().then(() => showLive());
-};
 async function setSide (next) {
 	if (next === side.value && strip) return;
 	if (side.value === 'show' && stripSel.value && stripSel.value.from !== undefined) showAt = stripSel.value.to + 1;
@@ -117,9 +112,8 @@ function take () {
 	// in live it began over whatever was running then. K turns it off.
 	list[0].key = true;
 	const at = Math.min(state.playA.length, showAt === null ? state.playA.length : showAt);
-	keep(undoA, state.snapshot()); redoA.length = 0;
-	state.setList([...state.playA.slice(0, at), ...list, ...state.playA.slice(at)]);
-	showAt = at + list.length; stacks();
+	player.edit([...state.playA.slice(0, at), ...list, ...state.playA.slice(at)], view);
+	showAt = at + list.length;
 	stripNote.value = `${list.length === 1 ? 'a scene' : list.length + ' scenes'} taken into the show at ${at}`;
 	console.log('inact:', stripNote.value);
 }
@@ -129,9 +123,8 @@ function keepSketch () {
 	const i = state.playerIndex; const scene = state.playA[i];
 	const last = state.recordA[state.recordA.length - 1];
 	if (!scene || !last || last.sketch === scene.sketch) { stripNote.value = scene ? 'the scene that is up is what is on screen: nothing to keep' : 'no scene of the show is up'; return; }
-	keep(undoA, state.snapshot()); redoA.length = 0;
 	const list = state.playA.map((sc, k) => (k === i ? { ...sc, sketch: last.sketch } : sc));
-	state.setList(list); stacks();
+	player.edit(list, view);
 	if (strip && side.value === 'show') strip.setScenes(list, { fit: false });
 	stripNote.value = `what is on screen kept as scene ${i}`;
 	console.log('inact:', stripNote.value);
@@ -144,9 +137,8 @@ function crunchSel (asSeries) {
 	const run = state.playA.slice(sl.from, sl.to + 1);
 	const r = asSeries ? crunchSeries(run, state.durOf({})) : crunch(run, state.durOf({}));
 	if (r.why) { stripNote.value = `not crunched: ${r.why}`; console.log('inact:', stripNote.value); return; }
-	keep(undoA, state.snapshot()); redoA.length = 0;
 	const list = [...state.playA.slice(0, sl.from), r.scene, ...state.playA.slice(sl.to + 1)];
-	state.setList(list); stacks();
+	player.edit(list, view);
 	if (strip) { strip.setScenes(list, { fit: false }); strip.select(sl.from); }
 	stripNote.value = asSeries
 		? `scenes ${sl.from} to ${sl.to} crunched into one, ${r.moved} ${r.moved === 1 ? 'number' : 'numbers'} as series`
@@ -169,29 +161,59 @@ async function forgetSession () {
 // a scene of live asked for: its sketch comes up, and the show's player is not moved
 function auditionLive (i, e) {
 	const sc = liveScenes[i];
-	if (sc && props.updateScript) props.updateScript(sc.sketch, { key: false, mark: false, dur: sc.dur }, e, 'step');
+	if (sc && state.updateText) state.updateText(sc.sketch, { key: false, mark: false, dur: sc.dur }, e, 'step');
 }
 
+// ---- how long a scene stays, typed ----
+// The field in the strip's header is for the selected scenes, or with none selected the scene
+// that is up (so the one playing can be given more time without hunting for it). Empty or 0 is
+// the player's default. It follows the selection and the playhead while it is not being typed in.
+const durText = ref('');
+const durFor = ref('');
+let durTyping = false; let durWas = '';
+function durTarget () {
+	const sl = stripSel.value;
+	if (sl && sl.from !== undefined) return [sl.from, sl.to];
+	const i = state.playerIndex;
+	return state.playA[i] ? [i, i] : null;
+}
+function syncDur () {
+	if (durTyping) return;
+	const t = side.value === 'show' ? durTarget() : null;
+	const d = t ? state.playA[t[0]].dur : 0;
+	const text = d > 0 ? String(d) : '';
+	const who = !t ? '' : t[1] > t[0] ? `scenes ${t[0]} to ${t[1]}` : `scene ${t[0]}`;
+	if (text !== String(durText.value ?? '')) durText.value = text;
+	if (who !== durFor.value) durFor.value = who;
+}
+function applyDur () {
+	durTyping = false;
+	const t = durTarget();
+	// left as it was found: nothing is set (scenes of different times selected stay different)
+	if (String(durText.value ?? '') === durWas) { syncDur(); return; }
+	const v = durText.value === '' || durText.value === null ? 0 : Number(durText.value);
+	if (strip && t && v >= 0) strip.setDuration(v, t[0], t[1]);
+	syncDur();
+}
+function leaveDur (e) { durTyping = false; syncDur(); e.target.blur(); }
+
 function stripEdit (e) {
-	keep(undoA, state.snapshot());
-	redoA.length = 0; stacks();
-	state.setList(e.scenes);
+	player.edit(e.scenes, view);
 	stripNote.value = e.label;
 	console.log('inact:', e.label);
 }
-function stripUndo (from, to, word) {
-	if (!from.length) return;
-	to.push(state.snapshot());
-	const snap = from.pop();
-	state.restore(snap);
+function stripUndo (redo) {
+	const snap = redo ? player.redo(view) : player.undo(view);
+	if (!snap) return;
 	if (strip && side.value === 'show') strip.setScenes(snap.list, { fit: false });
-	stacks(); stripNote.value = word; console.log('inact:', word);
+	stripNote.value = redo ? 'redone' : 'undone'; console.log('inact:', stripNote.value);
 }
 // the playhead, on the frames of the window the strip is in
 function stripTick () {
 	if (!strip) return;
 	strip.setDefaultDur(state.durOf({}));
 	if (side.value === 'show') strip.setPlayhead(state.position());
+	syncDur();
 	stripFrame = strip.window.requestAnimationFrame(stripTick);
 }
 function closeStrip () {
@@ -221,7 +243,8 @@ function setStripMode (m) {
 	stripMode.value = m; localStorage.setItem('hyg.inact.strip', m);
 	if (strip) strip.setMode(m);
 }
-onBeforeUnmount(() => { closeStrip(); saveLive(); window.removeEventListener('pagehide', saveLive); });
+// A player of this panel's own goes with it, stopped. One handed in plays on: it is its maker's.
+onBeforeUnmount(() => { closeStrip(); unwatch(); if (own) player.dispose(); else liveLog.flush(); });
 
 
 </script>
@@ -356,13 +379,16 @@ onBeforeUnmount(() => { closeStrip(); saveLive(); window.removeEventListener('pa
 		<button :disabled="!stripSel || stripSel.from === undefined" title="The selected scenes again, after themselves (Cmd/Ctrl-D)" @click="strip && strip.duplicateSelection()">again</button>
 		<button title="The scene that is up, made two where the playhead stands" @click="strip && strip.splitAt()">split</button>
 		<button :disabled="!stripSel || stripSel.from === undefined" title="Mark the selected scenes, or take the mark off (M): fast forward stops at a mark" @click="strip && strip.toggleMark()">mark</button>
+		<label class="inact-strip-dur" :title="durFor ? `How long ${durFor} ${durFor.includes(' to ') ? 'stay' : 'stays'}, in seconds: Enter sets it, empty is the default time. With no scene selected this is the scene that is up` : 'Select a scene to set how long it stays'">stays
+			<input v-model="durText" type="number" min="0" step="0.1" :disabled="!durFor" :placeholder="String(state.durOf({}))" @focus="durTyping = true; durWas = String(durText ?? '')" @blur="applyDur" @keydown.enter="$event.target.blur()" @keydown.escape="leaveDur" @keydown.stop> s
+		</label>
 		<button :disabled="!stripSel || stripSel.from === undefined" title="Key (K): a key scene starts from a cleared slate (hush), so it looks the same however it is reached. Others play over whatever is running, as a live-coded change does" @click="strip && strip.toggleKey()">key</button>
 		<button :disabled="!stripSel" title="Take out the selected scenes or cue (Delete)" @click="strip && strip.deleteSelection()">delete</button>
 		<button :disabled="!stripSel || stripSel.from === undefined || stripSel.to === stripSel.from" title="Crunch: the selected run, one sketch with its numbers changed along the way, becomes one scene: its last version, for as long as the run lasted" @click="crunchSel(false)">crunch</button>
 		<button :disabled="!stripSel || stripSel.from === undefined || stripSel.to === stripSel.from" title="Crunch to series: one scene, the first version, with each number that changed played as a series of the values it was set to, when it was set to them" @click="crunchSel(true)">to series</button>
 		<button :disabled="!info.hasplay" title="What is on screen written into the scene that is up: a change made by hand becomes the show's only this way" @click="keepSketch">keep</button>
-		<button :disabled="!canUndo" @click="stripUndo(undoA, redoA, 'undone')">undo</button>
-		<button :disabled="!canRedo" @click="stripUndo(redoA, undoA, 'redone')">redo</button>
+		<button :disabled="!info.canUndo" @click="stripUndo(false)">undo</button>
+		<button :disabled="!info.canRedo" @click="stripUndo(true)">redo</button>
 		<span class="inact-strip-file">
 			<button title="An empty show (undo brings this one back)" @click="state.newShow()">new</button>
 			<button title="Open an InAct file as the show (undo brings this one back)" @click="(e) => state.openFile(e)">open</button>
@@ -388,6 +414,9 @@ onBeforeUnmount(() => { closeStrip(); saveLive(); window.removeEventListener('pa
 .inact-strip-note { color: #888; margin-left: 6px; }
 .inact-strip-side { margin-right: 8px; padding-right: 6px; border-right: 1px solid #666; }
 .inact-strip-pick { font: inherit; background: #222; color: #ddd; border: 1px solid #666; margin-right: 6px; max-width: 320px; }
+.inact-strip-dur { margin-right: 6px; color: #aaa; }
+.inact-strip-dur input { font: inherit; width: 5.5em; background: #222; color: #ddd; border: 1px solid #666; padding: 0 3px; }
+.inact-strip-dur input:disabled { color: #555; border-color: #444; }
 .inact-strip-file { margin-left: 8px; padding-left: 12px; border-left: 1px solid #666; color: #ddd; }
 </style>
 

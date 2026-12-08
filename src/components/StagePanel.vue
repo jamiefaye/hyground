@@ -3,7 +3,8 @@
 
   const props = defineProps({
     params: Object,
-    reportInActorState: Function,
+    // the stage's InAct player (inact-player.js): this row is one view of it
+    player: Object,
     updateScript: Function,
     sketch: String,
     reverseMorph: Function,
@@ -54,8 +55,8 @@
     </v-tooltip>
   </v-row></v-col><v-col>
     <InActorPanel
+      :player="props.player"
       source="stage"
-      :report-in-actor-state="props.reportInActorState"
       :script="props.sketch"
       :update-script="props.updateScript"
     />

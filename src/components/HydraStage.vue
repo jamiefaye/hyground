@@ -12,6 +12,7 @@
   import { HydraSketchMorpher } from '../HydraSketchMorpher.js';
   import { portal } from 'hydra-synth/src/lib/windows.js';
   import { installParm, isParmed, touchParm } from '../Parm.js';
+  import { createInActPlayer, newInfo } from '../inact-player.js';
   const props = defineProps({
     show: Boolean,
     // from the page: fullscreen and help, shown at the end of the stage's row now the app bar is gone
@@ -596,6 +597,12 @@
     // a cue from a recording, pressed at the moment it started when recorded
     state.pressCue = (n) => { const lib = hydraRenderer && (hydraRenderer as any).playLib; if (lib) lib.press(n, { immediate: true }); };
   }
+  // The stage's InAct player: one, made here, for as long as the stage is. The row above the picture
+  // and the live editor's film panel are views of it, so it plays on (with its show, its undo and
+  // its place) when the row goes in fullscreen or the live editor closes.
+  const stagePlayer = createInActPlayer({ update: (...a) => (updater as any)(...a), source: 'stage', info: reactive(newInfo()) });
+  reportInActorState(stagePlayer.state);
+  onBeforeUnmount(() => stagePlayer.dispose());
   // the InAct recorder hears this stage's cues
   const cueHeard = new WeakSet();
 
@@ -637,7 +644,7 @@
         :open-knobs="toggleKnobs"
         :toggle-fullscreen="toggleFullscreen"
         :params="panelParams"
-        :report-in-actor-state="reportInActorState"
+        :player="stagePlayer"
         :sketch="fxSketch"
         :update-script="updater"
         :reverse-morph="reverseMorph"
@@ -668,6 +675,7 @@
         :parm-labels="appStore.prefs.parmLabels"
         :generate="appStore.prefs.generate"
         live
+        :player="stagePlayer"
         :renderer="stageRenderer"
         :stage="runLive"
         :text="liveText"

@@ -34,6 +34,9 @@
     stage: Function,
     renderer: Object,
     text: String,
+    // On the stage: the stage's InAct player, which this view's film panel shows in place of one of
+    // its own. The stage hears what runs there and records it, so this view does not.
+    player: Object,
   });
   const emit = defineEmits(['hide', 'focusChanged', 'textChanged']);
   // (the stage's text is the parmed code while a parm runs: the editor keeps the sketch as written)
@@ -1105,7 +1108,7 @@
   function evalDone (hydraRenderer, text, timeB4) {
     console.log(`evalDone ${timeB4}`);
     hearCues(hydraRenderer);
-    inActState.evalDone(hydraRenderer, text, timeB4);
+    if (inActState) inActState.evalDone(hydraRenderer, text, timeB4);
   }
 
   // The live editor's Mod-Enter: the text runs where this view's monitor is (on the stage, the stage)
@@ -1168,6 +1171,7 @@
       <InActorPanel
         source="editor"
         :hidden="!filmOpen"
+        :player="props.player"
         :report-in-actor-state="reportInActorState"
         :script="sketch"
         :update-script="updater"
