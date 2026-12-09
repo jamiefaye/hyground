@@ -21,14 +21,16 @@
  * Pure, no DOM: tested in crunch.test.js.
  */
 import { parmSketch } from './Parm.js';
+import { parseSketch } from './sketch-parse.js';
+import { generate } from 'astring';
 import { formatPoints, identifiersIn, paramText, sanitize, unique } from './takes.js';
 
 const HEAD = '// crunched:';
 const round = t => Math.round(t * 1000) / 1000;
 const lengthOf = (s, def) => (s && s.dur > 0 ? s.dur : def);
 
-/** A sketch's numbers and what is left when they are masked: { controls, masked }, or null when it does not parse. */
-export function shapeOf (text) {
+// a text with its numbers masked: { controls, masked }, or null when it does not parse
+function mask (text) {
   let controls;
   try { controls = parmSketch(String(text)).controls.slice().sort((a, b) => a.start - b.start); } catch (err) { return null; }
   let masked = ''; let at = 0;
@@ -37,11 +39,31 @@ export function shapeOf (text) {
   return { controls, masked: masked.replace(/[ \t]+$/gm, '').trim() };
 }
 
+/**
+ * A sketch's numbers and what is left when they are masked: { controls, masked, canon }, or null
+ * when it does not parse. `canon` is what two sketches are compared by: the same masking of the
+ * sketch written out again from its parse, so layout, comments, a spare pair of brackets or a
+ * semicolon are no difference. The dice (Mutator.js) write the whole sketch out that way at every
+ * throw: a run of throws is the sketch as typed followed by rewritten ones, and compared as
+ * written the second was already 'a different sketch'. The numbers come in the same order either
+ * way, so the controls (with their places in the sketch as it stands) still pair up by position.
+ */
+export function shapeOf (text) {
+  const own = mask(text);
+  if (!own) return null;
+  let canon = own.masked;
+  try {
+    const again = mask(generate(parseSketch(String(text)).ast));
+    if (again && again.controls.length === own.controls.length) canon = again.masked;
+  } catch (err) { /* compared as written */ }
+  return { ...own, canon };
+}
+
 /** Two sketches that differ only in numbers (or not at all). */
 export function sameShape (a, b) {
   if (a === b) return true;
   const x = shapeOf(a); const y = shapeOf(b);
-  return !!x && !!y && x.masked === y.masked;
+  return !!x && !!y && x.canon === y.canon;
 }
 
 // the run looked over: each scene's shape and when it came up, or why it cannot be crunched
@@ -52,7 +74,7 @@ function survey (scenes, def) {
   for (const s of scenes) starts.push(round(starts[starts.length - 1] + lengthOf(s, def)));
   for (let i = 1; i < scenes.length; i++) {
     if (scenes[i].sketch === scenes[0].sketch) continue;
-    if (!shapes[0] || !shapes[i] || shapes[i].masked !== shapes[0].masked) return { why: `scene ${i + 1} of the ${scenes.length} is a different sketch from the first, not the same one with other numbers` };
+    if (!shapes[0] || !shapes[i] || shapes[i].canon !== shapes[0].canon) return { why: `scene ${i + 1} of the ${scenes.length} is a different sketch from the first, not the same one with other numbers` };
   }
   return { shapes, starts };
 }
@@ -105,4 +127,30 @@ export function crunchSeries (scenes, def = 2) {
   for (const { c, name } of places.sort((a, b) => b.c.start - a.c.start)) text = text.slice(0, c.start) + paramText(name, c) + text.slice(c.end);
   const head = `${HEAD} ${scenes.length} evaluations as one, ${places.length} ${places.length === 1 ? 'number' : 'numbers'} played as the series of what ${places.length === 1 ? 'it was' : 'they were'} set to`;
   return { scene: { ...made, sketch: [head, ...lines, '', text].join('\n') }, moved: places.length };
+}
+
+/**
+ * A run that may change sketch along the way (the dice's less common throw puts another function
+ * in; a hand may too): it is cut wherever the sketch stops being the same one with other numbers,
+ * and each stretch is crunched by itself, so the answer is as many scenes as there were sketches.
+ * A stretch of one scene stays as it is.
+ *
+ *   crunchRun(scenes, def, asSeries) -> { scenes, moved } or { why } (no two neighbours are one sketch: nothing to make one of)
+ */
+export function crunchRun (scenes, def = 2, asSeries = false) {
+  if (!scenes || scenes.length < 2) return { why: 'a crunch takes two scenes or more' };
+  const stretches = [[scenes[0]]];
+  for (let i = 1; i < scenes.length; i++) {
+    const at = stretches[stretches.length - 1];
+    if (sameShape(at[0].sketch, scenes[i].sketch)) at.push(scenes[i]); else stretches.push([scenes[i]]);
+  }
+  if (stretches.length === scenes.length) return { why: 'every scene of the run is a different sketch from the one before: there is nothing to make one of' };
+  const out = []; let moved = 0;
+  for (const st of stretches) {
+    if (st.length === 1) { out.push(st[0]); continue; }
+    const r = asSeries ? crunchSeries(st, def) : crunch(st, def);
+    if (r.why) return { why: r.why };
+    out.push(r.scene); moved += r.moved || 0;
+  }
+  return { scenes: out, moved };
 }

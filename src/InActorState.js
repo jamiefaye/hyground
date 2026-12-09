@@ -26,7 +26,13 @@ class InActorState {
 
     if (statusObj) {this.statusObj = statusObj} else {this.statusObj = {}}
 
-    this.blastOffTime = Date.now()
+    // Show time: the wall clock run at the show's rate (showNow, in ms). Everything the show
+    // schedules goes by it: how long a scene stays, when its cues are pressed.
+    this.rate = 1
+    this.clockT = 0
+    this.clockAt = Date.now()
+    this.showTimers = new Set()
+    this.blastOffTime = 0
 
     this.boundTimerHandler = this.timerHandler.bind(this)
     this.updateCountDownClock = this.updateCountDownClock.bind(this)
@@ -109,11 +115,68 @@ class InActorState {
   }
 
 
+  // ---- show time ----
+  // Two scales (hydrastuff/CLAUDE.md, 'Sketch time and show time'). Show time is the wall clock at
+  // the show's rate; sketch time is show time at the sketch's own `speed`, and is Hydra's: the host
+  // is told the rate (onRate) and gives it to its Hydras (hydra.rate), so a show played at half
+  // rate has scenes twice as long, cues at the same place in the picture, and the picture at half pace.
+  // Rate 0 stands the show still. A hold while someone is on the knobs is theirs: wall time.
+  showNow ()
+  {
+    const now = Date.now()
+    this.clockT += (now - this.clockAt) * this.rate
+    this.clockAt = now
+    return this.clockT
+  }
+
+
+  // fn after ms of show time; the handle is cancel()'s
+  after (ms, fn)
+  {
+    const t = { due: this.showNow() + ms, fn, id: null }
+    this.showTimers.add(t)
+    this.arm(t)
+    return t
+  }
+
+
+  arm (t)
+  {
+    if (t.id !== null) clearTimeout(t.id)
+    t.id = null
+    if (!(this.rate > 0)) return   // standing still: armed again when the rate is
+    t.id = setTimeout(() => { t.id = null; this.showTimers.delete(t); t.fn() }, Math.max(0, (t.due - this.showNow()) / this.rate))
+  }
+
+
+  cancel (t)
+  {
+    if (!t) return
+    if (t.id !== null) clearTimeout(t.id)
+    t.id = null
+    this.showTimers.delete(t)
+  }
+
+
+  // The show's rate: 1 as recorded, 0.5 half as fast, 0 still. What is waiting keeps its place in show time.
+  setRate (r)
+  {
+    r = Number(r)
+    if (!isFinite(r) || r < 0) r = 1
+    this.showNow()
+    this.rate = r
+    this.statusObj.rate = r
+    for (const t of this.showTimers) this.arm(t)
+    if (this.onRate) { try { this.onRate(r) } catch (err) { console.warn('[inact] onRate', err) } }
+    this.updateCountDownClock()
+  }
+
+
   clearTimer ()
   {
     if (this.activeTimer)
     {
-      clearTimeout(this.activeTimer)
+      this.cancel(this.activeTimer)
       this.activeTimer = null
     }
   }
@@ -125,6 +188,7 @@ class InActorState {
   {
     this.clearTimer()
     if (this.cuesOff) this.cuesOff()
+    for (const t of [...this.showTimers]) this.cancel(t)
     if (this.countDownIntervalObject !== undefined)
     {
       clearInterval(this.countDownIntervalObject)
@@ -139,8 +203,8 @@ class InActorState {
   {
     this.clearTimer()
     const durMS = dur * 1000
-    this.blastOffTime = Date.now() + durMS
-    this.activeTimer = setTimeout(this.boundTimerHandler, durMS)
+    this.blastOffTime = this.showNow() + durMS
+    this.activeTimer = this.after(durMS, this.boundTimerHandler)
   }
 
 
@@ -166,7 +230,7 @@ class InActorState {
       if (wait > 0)
       {
         this.holding = true
-        this.startTimer(wait)
+        this.startTimer(wait * this.rate)   // the hold is wall time
         return
       }
       this.moveDown(e, 'play');
@@ -176,18 +240,21 @@ class InActorState {
 
   updateCountDownClock ()
   {
-    const nowTime = Date.now()
+    // the countdown is the wait as the clock on the wall will have it: show time left, at the rate
+    // (standing still, rate 0, it shows the show time left)
+    const wall = ms => (this.rate > 0 ? ms / this.rate : ms)
     let tMinus
     if (this.realTimePlayback)
     {
       // a hold in force shows in the countdown before the timer comes round to it
-      const heldUntil = nowTime + this.holdRemaining() * 1000
-      this.statusObj.holding = this.holding === true || heldUntil > this.blastOffTime
-      tMinus = nowTime - Math.max(this.blastOffTime, heldUntil);
+      const left = wall(this.blastOffTime - this.showNow())
+      const held = this.holdRemaining() * 1000
+      this.statusObj.holding = this.holding === true || held > left
+      tMinus = -Math.max(left, held)
     } else {
       // paused: the time the sketch has left, standing still (0.0 with no sketch of the player's up)
       this.statusObj.holding = false
-      tMinus = -(this.pausedLeft || 0)
+      tMinus = -wall(this.pausedLeft || 0)
     }
     if (tMinus > 0) tMinus = 0;
     const tPlus = Math.abs(tMinus);
@@ -232,7 +299,7 @@ class InActorState {
       // Paused: the sketch stays, and the clock stands at the time it had left
       this.clearTimer();
       this.statusObj.playing = false;
-      this.pausedLeft = Math.max(0, this.blastOffTime - Date.now())
+      this.pausedLeft = Math.max(0, this.blastOffTime - this.showNow())
       this.holding = false
       this.updateCountDownClock()
     }
@@ -318,6 +385,29 @@ class InActorState {
     if (!last.cues) last.cues = []
     last.cues.push({ n, at: Math.max(0, (Date.now() - last.timeStamp) / 1000) })
     this.liveChanged()
+  }
+
+
+  // A parm session has ended (hyg's editor): what live kept of it is the parmed code, which is no
+  // sketch to come back to (its constants are calls for knobs, and its takes are not in it). The
+  // entries holding that code get the sketch the session came to, baked, in its place; their
+  // times and the cues pressed under them stay. So live shows a parm session as its result.
+  rewriteLive (from, to)
+  {
+    if (!from || typeof to !== 'string' || from === to) return 0
+    let n = 0
+    for (const ent of this.recordA) if (ent.sketch === from || ent.sketch.endsWith(from)) { ent.sketch = to; n++ }
+    if (n) this.liveChanged()
+    return n
+  }
+
+
+  // The cues recorded with an entry, pressed again at their times (show time) from now. Those of
+  // the entry before are called off. pressCue is the host's: it knows the Hydra.
+  playCues (entry)
+  {
+    if (this.cuesOff) this.cuesOff()
+    this.cuesOff = scheduleCues(entry, n => { if (this.pressCue) this.pressCue(n) }, { setTimer: (fn, ms) => this.after(ms, fn), clearTimer: t => this.cancel(t) })
   }
 
 
@@ -420,7 +510,7 @@ class InActorState {
     const entry = this.playA[this.playerIndex]
     if (!entry) return null
     const dur = this.durOf(entry)
-    const left = this.realTimePlayback ? (this.blastOffTime - Date.now()) / 1000 : (this.pausedLeft || 0) / 1000
+    const left = this.realTimePlayback ? (this.blastOffTime - this.showNow()) / 1000 : (this.pausedLeft || 0) / 1000
     return { index: this.playerIndex, at: Math.max(0, Math.min(dur, dur - left)) }
   }
 
@@ -535,9 +625,8 @@ class InActorState {
     sketchInfo.mark = entry.mark === true;
     sketchInfo.dur = entry.dur;
     this.updateText(entry.sketch, sketchInfo, e, what);
-    // the cues pressed while this sketch was recorded, pressed again (pressCue is the host's: it knows the Hydra)
-    if (this.cuesOff) this.cuesOff()
-    this.cuesOff = scheduleCues(entry, n => { if (this.pressCue) this.pressCue(n) })
+    // the cues pressed while this sketch was recorded, pressed again
+    this.playCues(entry)
     this.shownAt = Date.now()
     this.holding = false
     const dur = this.durOf(entry)

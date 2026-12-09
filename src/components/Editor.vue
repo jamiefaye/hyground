@@ -11,6 +11,7 @@ import type { Extension } from '@codemirror/state';
 import type { ViewUpdate } from '@codemirror/view';
 import { parmScrub, setParm } from '../parm-scrub.js';
 import { foldBaked } from '../fold-baked.js';
+import { commitTexts } from '../editor-commit.js';
   
   const props = defineProps({
   	text: String,
@@ -41,6 +42,9 @@ const extensions: Extension[] = [parmScrub(), foldBaked()];
 // The parm cells: told to the view after the text it indexes is in (the text watcher runs first)
 const cm = ref<any>(null);
 watch(() => props.parm, p => { const view = cm.value && cm.value.view; if (view) view.dispatch({ effects: setParm.of(p || null) }); }, { flush: 'post' });
+
+// Texts as undo steps of their own (editor-commit.js): the document ends on the last
+defineExpose({ commit: (...texts: string[]) => commitTexts(cm.value && cm.value.view, texts) });
 
 </script>
 

@@ -167,3 +167,61 @@ test('the show as a document: a new or loaded show hands over the one before, an
   st.doLoad();
   assert.deepEqual([info.filename, info.dirty], ['', true]);
 });
+
+test('the show\'s rate: scenes and cues keep their place in show time, whatever the clock on the wall says', () => {
+  mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 5_000_000 });
+  const shown = []; const pressed = []; const rates = []; const info = { defaultDur: 2, maxDur: 0, holdDur: 0 };
+  const st = new InActorState(s => shown.push(s), info);
+  st.pressCue = n => pressed.push(n);
+  st.onRate = r => rates.push(r);
+  st.loadPlayer('//+ 10\n//@ cue 1 at 4\n//@ cue 2 at 8\nA\n\n\n\n//+ 10\nB\n');
+  const tick = ms => mock.timers.tick(ms);
+  st.setRate(2);                                       // twice as fast: A's 10 s are 5 on the wall
+  assert.deepEqual(rates, [2]); assert.equal(info.rate, 2);
+  st.doPlay();
+  tick(1900); assert.deepEqual(pressed, []);
+  tick(200); assert.deepEqual(pressed, [1]);           // cue 1, at 4 s of the show, after 2
+  assert.ok(Math.abs(st.position().at - 4.2) < 1e-9);  // where the player is, in show seconds
+  assert.equal(info.countdown, '-2.9');                // the wait as the wall clock will have it
+
+  st.setRate(0.5);                                     // half rate with 5.8 s of show left: 11.6 on the wall
+  tick(7500); assert.deepEqual(pressed, [1]);          // cue 2 is at 8 s: 3.8 s of show on, 7.6 on the wall
+  tick(200); assert.deepEqual(pressed, [1, 2]);
+  tick(3800); assert.deepEqual(shown, ['A']);
+  tick(100); assert.deepEqual(shown, ['A', 'B']);      // (a tick that ends on the moment: the mocked Date is the tick's end)
+  tick(100);
+
+  st.setRate(0);                                       // still: nothing comes due
+  tick(600000); assert.deepEqual(shown, ['A', 'B']);
+  assert.ok(Math.abs(st.position().at - 0.05) < 1e-9);
+  st.setRate(1); tick(9900); assert.deepEqual(shown, ['A', 'B']);
+  tick(100); assert.deepEqual(shown, ['A', 'B', 'A']);
+  st.dispose();
+  mock.timers.reset();
+});
+
+test('live shows a parm session as the sketch it came to, with the cues pressed under it; playCues presses them again', () => {
+  mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 5_000_000 });
+  const pressed = []; let told = 0;
+  const st = new InActorState(() => {}, {});
+  st.pressCue = n => pressed.push(n);
+  st.onLive = () => { told++; };
+  st.pushSketch('osc(1).out()');
+  st.pushSketch("parm.begin('a')\nosc(parm(0, 'osc1', 10, 1, 100)).out()");
+  mock.timers.tick(1500); st.cueDone(1);
+  st.pushSketch('noise().out()');
+  const before = told;
+  assert.equal(st.rewriteLive("parm.begin('a')\nosc(parm(0, 'osc1', 10, 1, 100)).out()", 'const p = param(10)\ncue(1, () => {})\nosc(p).out()'), 1);
+  assert.equal(told, before + 1);
+  assert.deepEqual(st.recordA.map(e => e.sketch.split('\n')[0]), ['osc(1).out()', 'const p = param(10)', 'noise().out()']);
+  assert.deepEqual(st.recordA[1].cues, [{ n: 1, at: 1.5 }]);
+  assert.equal(st.rewriteLive('not there', 'x'), 0);
+
+  st.playCues(st.recordA[1]);                           // the scene brought up again: its cue at its time
+  mock.timers.tick(1400); assert.deepEqual(pressed, []);
+  mock.timers.tick(100); assert.deepEqual(pressed, [1]);
+  st.playCues(st.recordA[1]); st.playCues(null);        // called off
+  mock.timers.tick(5000); assert.deepEqual(pressed, [1]);
+  st.dispose();
+  mock.timers.reset();
+});

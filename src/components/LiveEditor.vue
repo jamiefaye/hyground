@@ -11,6 +11,7 @@
   import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
   import { tags } from '@lezer/highlight';
   import { parmScrub, setParm } from '../parm-scrub.js';
+  import { commitTexts } from '../editor-commit.js';
   import { foldBaked } from '../fold-baked.js';
 
   const props = defineProps({
@@ -62,7 +63,8 @@
     const el = wrap.value?.querySelector('.cm-content') as HTMLElement | null;
     el?.focus();
   }
-  defineExpose({ focus });
+  // commit: texts as undo steps of their own (editor-commit.js); the document ends on the last
+  defineExpose({ focus, commit: (...texts: string[]) => commitTexts(cm.value && cm.value.view, texts) });
 </script>
 
 <template>

@@ -73,6 +73,16 @@
   async function reportHydra (newH, newCanvas) {
     hydraRenderer = newH;
     hydraCanvas = newCanvas;
+    applyRate();
+  }
+  // The show's rate (this view's InAct player, InActorState.setRate) is given to the Hydra the
+  // sketches run on: its time goes at the show's rate times the sketch's speed. A stage that takes
+  // this view's sketches as they come is told too.
+  function applyRate (tell = false) {
+    const r = inActState ? inActState.rate : 1;
+    const h = renderer();
+    if (h) h.rate = r;
+    if (tell && !props.stage && props.autoStage) stageChannel.postMessage({ type: 'rate', value: r });
   }
 
   function sendToStage(sketchCode: string, info: object = {}) {
@@ -92,9 +102,37 @@
     stageChannel.close();
   });
 
+  // (a text this view put into the editor itself, commitToEditor, comes back here a moment later:
+  // nextSketch is already where it should be, and may have moved on since)
+  let echo = null;
   function changed (e, t) {
+    if (echo !== null && e === echo) { echo = null; emit('textChanged', nextSketch.value); return; }
     nextSketch.value = e;
     emit('textChanged', e);
+    // An undo or redo across a bake (leaveParm, overtaken) lands on the sketch as it was before
+    // parm, or on the baked one: that text runs, as it did when it was put there, so the picture
+    // follows the editor. (Any other text waits for Mod-Enter, as ever.)
+    if (!parmed.value && bakeSides.has(e) && e !== sketch.value) {
+      takeLog('undo/redo across a bake: the sketch now in the editor runs');
+      setLocalSketch(e, bakeSides.get(e));
+    }
+  }
+  // text -> whether it went to the stage: the two sides of the last few bakes
+  const bakeSides = new Map();
+  function noteBaked (toStage, ...texts) {
+    for (const t of texts) { bakeSides.delete(t); bakeSides.set(t, toStage); }
+    while (bakeSides.size > 12) bakeSides.delete(bakeSides.keys().next().value);
+  }
+  // Texts into the editor as undo steps of their own (editor-commit.js). The last one is what the
+  // editor is left showing, so it must be what nextSketch holds.
+  const editorRef = ref(null);
+  function commitToEditor (...texts) {
+    const ed = liveEditorRef.value || editorRef.value;
+    if (!ed || !ed.commit) return false;
+    echo = texts[texts.length - 1];
+    ed.commit(...texts);
+    nextTick(() => { echo = null; });
+    return true;
   }
 
   async function sendTargetHydra (evt) {
@@ -146,11 +184,12 @@
   // Show a sketch in the monitor; with Auto Stage on (or toStage) it goes to the stage too.
   // On the stage the monitor is the stage: the sketch runs there and nothing goes over the channel.
   // A sketch that is not the parmed code (random, InAct, Mod-Enter, a morph step) ends a running
-  // parm: the knobs let go, and the next click of the knob icon parms this sketch, not the old one.
+  // parm: the knobs let go (what they did is baked and left one undo back in the editor, overtaken),
+  // and the next click of the knob icon parms this sketch, not the old one.
   function setLocalSketch (text, toStage = props.autoStage) {
     //console.log("Set Local Sketch to: " + text);
     if (parmed.value && text !== parmed.value.code) {
-      dropParm();
+      overtaken();
       if (window.parm) window.parm.begin();
     }
     sketch.value = text;
@@ -366,13 +405,10 @@
   // stage too (so do the Auto Stage and Parms to Stage boxes). Alt: labels by the literal's
   // first digit (osc5) instead of argument position (osc1). Meta: show the parmed sketch in
   // the editor.
-  // Parmed: plain click closes (knobs let go, preview back to the sketch as written);
-  // Alt (Option) bakes the live values into the editor.
+  // Parmed: a click leaves parm, and leaving bakes: the knobs where they stand, the takes and the
+  // cycles become the sketch's text (leaveParm). Cmd-Z in the editor is the way back.
   function parm (evt) {
-    if (parmed.value) {
-      if (evt.altKey) bakeParm(); else closeParm();
-      return;
-    }
+    if (parmed.value) { leaveParm(); return; }
     const text = nextSketch.value || sketch.value;
     const opts = {
       label: evt.altKey ? 'digit' : 'index',
@@ -394,11 +430,11 @@
   }
 
   // Parm a sketch and run the parmed one in the monitor (and on the stage when toStage).
-  // A parm already running is dropped first; the new code's parm.begin() relabels the knobs.
+  // A parm already running ends first (overtaken); the new code's parm.begin() relabels the knobs.
   // A sketch with baked gestures (gesture.js) is taken apart first: each baked array's place is a
   // constant again with its gesture playing on the knob, and the editor shows the sketch without the block.
   function parmNow (text, { label = 'index', showCode = false, toStage = props.autoStage || props.parmsToStage, prefer = 'block' } = {}) {
-    if (parmed.value) dropParm();
+    if (parmed.value) overtaken();
     const ing = ingest(text, s => parmSketch(s, { label }), { prefer });
     // then the takes block (takes.js): each param's place is a constant again, with its takes on that knob
     const tk = ingestTakes(ing.source, s => parmSketch(s, { label }));
@@ -434,8 +470,6 @@
     unbaked.value = new Set(); clearUndo();
     shownCue.value = [...takes.value.keys()].sort((a, b) => a - b)[0] || 0;
     drawGraph();
-    if (stash && stash.original !== text) stash = null;
-    reprieve.value = stash;
     nextSketch.value = showCode ? code : source;
     setLocalSketch(code, toStage);
     watchAssigns(r);
@@ -458,13 +492,13 @@
     if (armed.value !== 0) { toggleTake(clear); return; }
     const G = gestures();
     if (!G || !parmed.value || !c) return;
-    if (clear) { G.set(c.slot, null); gestNote.value = ''; return; }
+    if (clear) { if (G.get(c.slot)) unbaked.value.add('a cycle cleared'); G.set(c.slot, null); gestNote.value = ''; return; }
     if (!c.gest) { gestNote.value = `${c.key}: no gesture here (only a plain Hydra argument can be an array)`; return; }
     gestNote.value = '';
     if (G.state(c.slot) === 'rec') G.stop(c.slot);
     else G.start(c.slot, { beats: gestBeats.value, steps: gestSteps.value, int: c.curve === 'int' });
   }
-  watch(gestSteps, steps => { const G = gestures(); if (G && parmed.value) G.resample(steps); });
+  watch(gestSteps, steps => { const G = gestures(); if (G && parmed.value) { G.resample(steps); if (parmed.value.controls.some(c => G.get(c.slot))) unbaked.value.add('cycle steps'); } });
   // g with no cell focused goes to the knob last turned; never while something is being typed into
   function gestureKey (e) {
     if (e.code !== 'KeyG' || e.metaKey || e.ctrlKey || e.altKey || e.repeat || !parmed.value || (armed.value === 0 && !lastTouched)) return;
@@ -484,49 +518,13 @@
   const textCues = ref(new Set());     // cues the sketch registers in its own text: not ours to replace
   const armed = ref(1);                // 0: the loop; 1..10: the cue the next take goes to
   const recording = ref(false);
-  // What was recorded (or cleared) since the parm began and is not in the sketch text: close throws it
-  // away, so bake lights up while there is any and the reprieve keeps it.
+  // What was recorded, cleared or edited since the parm began and is not in the sketch's text yet.
+  // Leaving parm writes it there (leaveParm); with none of it and no knob moved, leaving changes nothing.
   const unbaked = ref(new Set());
   const unbakedText = computed(() => [...unbaked.value].join(', '));
   const parmTip = computed(() => (parmed.value
-    ? 'Close parm, back to the sketch as written (Alt: bake the knobs, takes and cycles into it)'
+    ? 'Leave parm: the knobs, takes and cycles are written into the sketch (Cmd-Z in the editor takes that back)'
     : 'Parm: constants to knobs (Shift: stage too, Alt: digit labels, Meta: show code)'));
-  // The reprieve: a parm that ended with work not baked is kept (one, the last), and parming the same
-  // text again offers it back: the takes, the loops and where the knobs stood.
-  let stash = null;                    // { original, what: Set, takes: Map, loops: Map(key -> gesture), knobs: Map(key -> value) }
-  const reprieve = ref(null);          // the stash while the offer is up
-  function stashParm () {
-    if (!parmed.value || !unbaked.value.size) return;
-    const G = gestures();
-    const loops = new Map(); const knobs = new Map();
-    for (const c of parmed.value.controls) {
-      const g = G && G.get(c.slot); if (g) loops.set(c.key, g);
-      const v = knobValue(c); if (v !== undefined) knobs.set(c.key, v);
-    }
-    stash = { original: parmed.value.original, what: new Set(unbaked.value), takes: new Map(takes.value), loops, knobs };
-  }
-  function forgetStash () { stash = null; reprieve.value = null; }
-  function bringBack () {
-    const st = reprieve.value;
-    reprieve.value = null;
-    if (!st || !parmed.value) return;
-    const byKey = new Map(parmed.value.controls.map(c => [c.key, c]));
-    const G = gestures();
-    for (const [key, v] of st.knobs) if (byKey.has(key)) setKnob(byKey.get(key), v);
-    if (G) for (const [key, g] of st.loops) if (byKey.has(key)) G.set(byKey.get(key).slot, g);
-    const back = new Map();
-    for (const [n, t] of st.takes) {
-      const parts = t.parts.filter(q => byKey.has(q.key)).map(q => ({ ...q, slot: byKey.get(q.key).slot }));
-      if (parts.length) back.set(n, { ...t, parts });
-    }
-    pushUndo();
-    takes.value = back;
-    drawGraph();
-    unbaked.value = new Set(st.what);
-    armed.value = armed.value === 0 ? 0 : firstFree(cuesTaken());
-    stash = null;
-    say(`back: ${[...st.what].join(', ')} (not baked yet)`);
-  }
   // ---- the graph: one cue's take as strips on a timeline (~/hydrastuff/strips), under the editor.
   // It shows the cue last recorded, fired or clicked; the playhead runs when that cue is fired.
   const graphOpen = ref(false);
@@ -688,7 +686,14 @@
     else if (!had) unbaked.value.add(`cue ${n} cleared`);
   }
   let recorder = null; let recTimer = null; let noteTimer = null;
-  const seconds = () => performance.now() / 1000;
+  // The takes' clock is sketch time: seconds as the monitor's Hydra counts them, the show's rate
+  // times the sketch's speed (which may itself be on a knob). A take is recorded on it and played
+  // on it, so it keeps its place against the picture, and baked (where the play library runs on
+  // Hydra's `time`) it is what was heard here. It only counts up: a hush() or a clock running
+  // backwards does not take it back.
+  let sketchT = 0; let sketchAt = performance.now();
+  const sketchRate = () => { const h = renderer(); const r = h ? (h.rate ?? 1) * ((h.synth && h.synth.speed) ?? 1) : 1; return isFinite(r) ? Math.abs(r) : 1; };
+  const seconds = () => { const now = performance.now(); sketchT += (now - sketchAt) / 1000 * sketchRate(); sketchAt = now; return sketchT; };
   const cuesTaken = () => new Set([...takes.value.keys(), ...textCues.value]);
   const liveControls = () => (parmed.value ? parmed.value.controls.filter(c => c.kind === 'arg') : []);
   // a line in the bar that goes away by itself (0: stays until the next one)
@@ -791,7 +796,6 @@
     pushUndo();
     takes.value.set(n, { ...cueOptions(takes.value.get(n)), parts, dur });   // recorded over: the cue keeps how it plays
     takeLog(`cue ${n}: ${added || 'recorded'}; ${describeTake({ parts })}`);
-    reprieve.value = null;
     noteTake(n);
     showCue(n);
     say(added ? `cue ${n}: ${added}; now ${dur.toFixed(1)} s on ${parts.map(p => p.key).join(', ')} (undo takes it back)` : `cue ${n}: ${dur.toFixed(1)} s, ${points} points on ${parts.map(p => p.key).join(', ')} (Option+${n % 10} plays it)`, 8000);
@@ -800,6 +804,8 @@
   // Playback while parmed: one player to a knob on this window's clock, written through setKnob
   const hydraClock = () => (window.parm && window.parm.clock ? window.parm.clock() : { bpm: 60, beat: seconds(), live: false });
   const takePlay = createPlay({ now: seconds, bpm: () => hydraClock().bpm, beat: () => hydraClock().beat, warn: (...a) => console.warn('take:', ...a) });
+  // a take's cue started (or was stopped by a press): live notes it with the sketch that is up, as it does a sketch's own cue
+  takePlay.onCue((n) => { if (inActState && inActState.cueDone) inActState.cueDone(n); });
   const cued = new Map();              // cue -> the take its players were set up for (a changed take is set up again)
   const going = ref(new Map());        // cue -> 'waiting' | 'playing', for the strip
   function noteGoing () {
@@ -1006,8 +1012,6 @@
   }
   function dropParm () {
     endTake(true);
-    stashParm();
-    reprieve.value = null;
     const G = gestures();
     if (gestUnwatch) { gestUnwatch(); gestUnwatch = null; }
     if (G) G.clear();
@@ -1021,19 +1025,34 @@
     parmed.value = null;
     if (parmUnlisten) { parmUnlisten(); parmUnlisten = null; }
   }
-  // Bake: the live values become the sketch text
-  function bakeParm () {
-    if (!parmed.value) return;
+  // Live (the InAct panel's record of what came up) kept the parmed code for this session: it gets
+  // the sketch the session came to in its place, so going back to it there is going back to a
+  // sketch, with its takes in it and the cues fired under it (InActorState.rewriteLive)
+  function liveResult (code, text) {
+    if (inActState && inActState.rewriteLive) inActState.rewriteLive(code, text);
+  }
+  // A knob that is not where the sketch's text has it
+  const knobMoved = (c) => {
+    const s = window.parm && window.parm.slots.get(c.slot);
+    return !!s && formatValue(s.fn(), c.curve) !== formatValue(s.init, c.curve);
+  };
+  // The parmed sketch as text, with what was done to it: the knobs where they stand (one that was
+  // not moved keeps its constant as written), the takes and the cycles. null when nothing was done:
+  // no knob moved, nothing recorded, cleared or edited. Then the sketch as it came in is the text,
+  // to the letter, so going into parm and out again never rewrites one.
+  function bakedText () {
+    if (!parmed.value) return null;
     const G = gestures();
     const { source, controls, orphans } = parmed.value;
     if (G) for (const c of controls) if (G.state(c.slot) === 'rec') G.stop(c.slot);   // a capture still running: what it has is the loop
+    endTake(true);
+    if (!unbaked.value.size && !controls.some(knobMoved)) return null;
     const valueText = (c) => { const v = knobValue(c); return v === undefined ? undefined : formatValue(v, c.curve); };
     // a knob with takes becomes a param the cues play into (takes.js); a take wins over a gesture on the same knob
-    endTake(true);
     const byKey = new Map(controls.map(c => [c.key, c]));
     const tk = bakeTakes(takes.value, key => valueText(byKey.get(key)), source);
     const paramOf = tk ? tk.paramOf : new Map();
-    const placeText = c => (paramOf.has(c.key) ? paramText(paramOf.get(c.key), c) : valueText(c));
+    const placeText = c => (paramOf.has(c.key) ? paramText(paramOf.get(c.key), c) : knobMoved(c) ? valueText(c) : undefined);
     const baked = bakeSketch(source, controls, placeText, (c) => (G && !paramOf.has(c.key) ? G.get(c.slot) : undefined), orphans);
     for (const w of baked.warnings) console.warn('bake:', w);
     let text = baked.text;
@@ -1042,16 +1061,43 @@
       const old = splitTakes(text);
       text = old ? `${text.slice(0, old.end)}${tk.block}\n\n${text.slice(old.end)}` : `${tk.block}\n\n${text}`;
     }
-    nextSketch.value = text;
-    unbaked.value = new Set(); stash = null;
-    releaseParm(text);
+    return text;
   }
-  // Close: back to the sketch as written. Takes or loops not baked are kept for the reprieve (stashParm).
-  function closeParm () {
-    if (!parmed.value) return;
-    const original = parmed.value.original;   // with its baked block, if it came in with one
-    nextSketch.value = original;
-    releaseParm(original);
+  // Leaving parm (the knob icon, `done`): it bakes. The baked sketch goes into the editor as one
+  // step of its history, with the sketch as it was before parm the step under it, so one Cmd-Z
+  // there takes the parm's work back (and a redo brings it again). Text typed into the editor
+  // while parmed is what that undo returns to instead.
+  function leaveParm () {
+    const pm = parmed.value;
+    if (!pm) return;
+    const what = [...unbaked.value];
+    const baked = bakedText();
+    const text = baked ?? pm.original;
+    if (baked === null) liveResult(pm.code, text);
+    const toStage = props.autoStage || pm.toStage;
+    const shown = nextSketch.value;
+    nextSketch.value = text;
+    releaseParm(text);
+    if (baked === null) return;
+    liveResult(pm.code, text);
+    takeLog(`left parm, baked${what.length ? ': ' + what.join(', ') : ' the knobs'} (undo in the editor takes it back)`);
+    noteBaked(toStage, pm.original, text);
+    if (shown === pm.source || shown === pm.code) commitToEditor(pm.original, text); else commitToEditor(text);
+  }
+  // Another sketch takes the monitor while one is parmed (random, InAct, a run of edited text, a
+  // re-parm): the parm ends, and what was done in it is not lost: the baked sketch is put into the
+  // editor's history just under the text the editor goes on to show, one undo back.
+  function overtaken () {
+    const what = [...unbaked.value];
+    const pm = parmed.value;
+    const toStage = props.autoStage || pm.toStage;
+    const baked = bakedText();
+    dropParm();
+    liveResult(pm.code, baked ?? pm.original);
+    if (baked === null) return;
+    noteBaked(toStage, baked);
+    takeLog(`parm ended by another sketch, baked${what.length ? ': ' + what.join(', ') : ' the knobs'} (one undo back in the editor)`);
+    commitToEditor(baked, nextSketch.value);
   }
 
   function toggleFilm (evt) {
@@ -1096,6 +1142,8 @@
       if (h && h.playLib) h.playLib.press(n, { immediate: true });
       if (!props.stage && props.autoStage) stageChannel.postMessage({ type: 'cue', n, immediate: true });
     };
+    state.onRate = () => applyRate(true);
+    applyRate();
   }
   // The InAct recorder hears the cues of every Hydra this view runs sketches on
   const cueHeard = new WeakSet();
@@ -1220,7 +1268,7 @@
       @run="runLive"
       @text-changed="changed"
     />
-    <Editor v-else :limit="limit" :parm="parmHooks" :text="nextSketch" @text-changed="changed" />
+    <Editor v-else ref="editorRef" :limit="limit" :parm="parmHooks" :text="nextSketch" @text-changed="changed" />
   </div>
     <span v-if="parmed" class="parm-actions">
       <span v-if="gestNote" class="parm-note">{{ gestNote }}</span>
@@ -1239,12 +1287,8 @@
         <label title="Length of the next cycle in beats (g on a cell records one)">beats <select v-model.number="gestBeats"><option v-for="b in BEATS" :key="b" :value="b">{{ b }}</option></select></label>
         <label title="Array steps per beat in the baked gesture">steps <select v-model.number="gestSteps"><option v-for="n in STEPS" :key="n" :value="n">{{ n }}</option></select></label>
       </template>
-      <template v-if="reprieve">
-        <span class="parm-note">left unbaked: {{ [...reprieve.what].join(', ') }}</span>
-        <button class="due" title="Put the takes, cycles and knob positions back as they were when this sketch's parm ended" @click="bringBack">bring back</button> <button title="Forget them" @click="forgetStash">no</button>
-      </template>
       <button :class="{ on: graphOpen }" title="The cue editor: the take of the last cue recorded, fired or clicked as a graph over time, with how it plays (loop, fit, start, note)" @click="toggleGraph">graph</button>
-      <button :class="{ due: unbaked.size }" :title="unbaked.size ? `Not baked yet: ${unbakedText}` : 'Write the knob values, takes and cycles into the sketch'" @click="bakeParm">bake</button> <button :title="unbaked.size ? 'Back to the sketch as written; parm it again to get the unbaked takes back' : 'Back to the sketch as written'" @click="closeParm">close</button>
+      <button :title="unbaked.size ? `Leave parm and write into the sketch: ${unbakedText}, and the knobs where they stand. Cmd-Z in the editor takes it back` : 'Leave parm: knobs that were moved are written into the sketch (Cmd-Z in the editor takes that back); with nothing changed the sketch stays as written'" @click="leaveParm">done</button>
     </span>
     <span v-else-if="edited" class="parm-actions">
       <span class="parm-note">Baked gestures were edited by hand.</span>
@@ -1295,7 +1339,6 @@
 .take-graph.bottom { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; }
 .editorview.live .parm-zone { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .editorview.live .take-graph.bottom { position: relative; order: 9; }
-.parm-actions button.due { background: #fc6; border-color: #fc6; color: #111; }   /* takes or loops recorded and not in the text yet */
 /* the cue strip: where the next recording goes (armed), what is there (filled; theirs = the sketch's own) */
 .cue-strip { margin-left: 4px; }
 .parm-actions .cue-strip button.cue { margin-left: 1px; padding: 0 5px; color: #888; border-color: #555; }

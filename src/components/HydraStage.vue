@@ -355,6 +355,8 @@
       // The editor's parm has a gesture on a slot (captured there, or read back from a baked sketch): play it here too
       const G = window.parm && window.parm.gesture;
       if (G) { if (event.data.clear) G.clear(); else G.set(slot, event.data.gesture || null); }
+    } else if (type === 'rate') {
+      applyRate(Number(event.data.value) >= 0 ? Number(event.data.value) : 1);
     } else if (type === 'cue') {
       // Option+digit in the editor's window: the sketch playing here has that cue (hyv's play library)
       const lib = hydraRenderer && (hydraRenderer as any).playLib;
@@ -455,6 +457,7 @@
   async function reportHydra (newH, newCanvas) {
     hydraRenderer = newH;
     stageRenderer.value = newH;
+    applyRate();
     fxHydra = newH.synth;
     fxCanvas = newCanvas;
     console.log('New Hydra instance reported.');
@@ -505,6 +508,8 @@
       ...hydraOpts,
       canvas: sourceCanvases[1],
     });
+
+    applyRate();
 
     // Set up texture sharing for FX compositing
     if (useWGSL) {
@@ -596,6 +601,14 @@
     inActState = state;
     // a cue from a recording, pressed at the moment it started when recorded
     state.pressCue = (n) => { const lib = hydraRenderer && (hydraRenderer as any).playLib; if (lib) lib.press(n, { immediate: true }); };
+    state.onRate = (r: number) => applyRate(r);
+  }
+  // The show's rate (the stage's InAct player, or an editor's whose sketches come here): every Hydra
+  // of the stage counts its time at it (hydra.rate), so the picture goes at the show's pace
+  let showRate = 1;
+  function applyRate (r = showRate) {
+    showRate = r;
+    for (const h of [sourceHydras[0], sourceHydras[1], hydraRenderer]) if (h) (h as any).rate = r;
   }
   // The stage's InAct player: one, made here, for as long as the stage is. The row above the picture
   // and the live editor's film panel are views of it, so it plays on (with its show, its undo and

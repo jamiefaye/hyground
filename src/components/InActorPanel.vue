@@ -4,7 +4,7 @@ import {ref, type Ref, reactive, onMounted, onBeforeUnmount, nextTick, watch} fr
 import { createFilmstrip } from 'strips';
 import { readPasted, writeInAct } from 'hydra-synth/extensions/inact/inact-format.js';
 import { titleOf } from '../live-log.js';
-import { crunch, crunchSeries } from '../crunch.js';
+import { crunchRun } from '../crunch.js';
 
   const props = defineProps({
   	script: String,
@@ -135,14 +135,16 @@ function crunchSel (asSeries) {
 	const sl = stripSel.value;
 	if (!sl || sl.from === undefined || sl.to === sl.from) { stripNote.value = 'crunch: select the run of scenes to make one (Shift-click)'; return; }
 	const run = state.playA.slice(sl.from, sl.to + 1);
-	const r = asSeries ? crunchSeries(run, state.durOf({})) : crunch(run, state.durOf({}));
+	// a run that changes sketch on the way (another function thrown in) comes back as one scene a sketch
+	const r = crunchRun(run, state.durOf({}), asSeries);
 	if (r.why) { stripNote.value = `not crunched: ${r.why}`; console.log('inact:', stripNote.value); return; }
-	const list = [...state.playA.slice(0, sl.from), r.scene, ...state.playA.slice(sl.to + 1)];
+	const list = [...state.playA.slice(0, sl.from), ...r.scenes, ...state.playA.slice(sl.to + 1)];
 	player.edit(list, view);
 	if (strip) { strip.setScenes(list, { fit: false }); strip.select(sl.from); }
+	const into = r.scenes.length === 1 ? 'one' : `${r.scenes.length} (the sketch changed ${r.scenes.length - 1} ${r.scenes.length === 2 ? 'time' : 'times'} on the way)`;
 	stripNote.value = asSeries
-		? `scenes ${sl.from} to ${sl.to} crunched into one, ${r.moved} ${r.moved === 1 ? 'number' : 'numbers'} as series`
-		: `scenes ${sl.from} to ${sl.to} crunched into their last version`;
+		? `scenes ${sl.from} to ${sl.to} crunched into ${into}, ${r.moved} ${r.moved === 1 ? 'number' : 'numbers'} as series`
+		: `scenes ${sl.from} to ${sl.to} crunched into ${into}: the last version of each`;
 	console.log('inact:', stripNote.value);
 }
 async function pinSession () {
@@ -158,10 +160,16 @@ async function forgetSession () {
 	console.log('inact: a live session forgotten');
 	liveId.value = ''; await refreshSessions(); await showLive(true);
 }
-// a scene of live asked for: its sketch comes up, and the show's player is not moved
+// a scene of live asked for: its sketch comes up, and the show's player is not moved. The cues
+// pressed under it when it was live are pressed again at their times, as a scene of the show's
+// are (with Alt held it comes up bare)
 function auditionLive (i, e) {
 	const sc = liveScenes[i];
-	if (sc && state.updateText) state.updateText(sc.sketch, { key: false, mark: false, dur: sc.dur }, e, 'step');
+	if (!sc || !state.updateText) return;
+	state.updateText(sc.sketch, { key: false, mark: false, dur: sc.dur }, e, 'step');
+	const bare = !!(e && e.altKey);
+	state.playCues(bare ? null : sc);
+	if (sc.cues && sc.cues.length) { stripNote.value = bare ? 'brought up without its cues (Alt)' : `its cues play: ${sc.cues.map(c => `${c.n} at ${Math.round(c.at * 10) / 10} s`).join(', ')}`; console.log('inact:', stripNote.value); }
 }
 
 // ---- how long a scene stays, typed ----
@@ -185,6 +193,13 @@ function syncDur () {
 	const who = !t ? '' : t[1] > t[0] ? `scenes ${t[0]} to ${t[1]}` : `scene ${t[0]}`;
 	if (text !== String(durText.value ?? '')) durText.value = text;
 	if (who !== durFor.value) durFor.value = who;
+}
+// The show's rate, typed in the settings (a field half typed, or cleared, changes nothing)
+function setRate (v) {
+	const r = Number(v);
+	if (v === '' || v === null || !isFinite(r) || r < 0) return;
+	state.setRate(r);
+	console.log(`inact: rate ${r}`);
 }
 function applyDur () {
 	durTyping = false;
@@ -334,6 +349,25 @@ onBeforeUnmount(() => { closeStrip(); unwatch(); if (own) player.dispose(); else
        />
      </v-col>
      <v-col>
+       <v-tooltip text="The show's rate: 1 as written, 0.5 half as fast (scenes stay twice as long, cues come at the same place in the picture, the picture moves at half pace), 0 stands still">
+         <template v-slot:activator="{ props: tooltipProps }">
+           <v-text-field
+             v-bind="tooltipProps"
+             :model-value="info.rate"
+             label="Rate"
+             type="number"
+             min="0"
+             max="8"
+             step="0.05"
+             suffix="x"
+             density="compact"
+             hide-details
+             @update:model-value="setRate"
+           />
+         </template>
+       </v-tooltip>
+     </v-col>
+     <v-col>
        <v-tooltip text="While someone is adjusting the knobs, play waits: the sketch stays this long after the last touch (0 = off)">
          <template v-slot:activator="{ props: tooltipProps }">
            <v-text-field
@@ -407,11 +441,14 @@ onBeforeUnmount(() => { closeStrip(); unwatch(); if (own) player.dispose(); else
 <style scoped>
 /* at the foot of the window it is in, clear of the bar: the bar's own row has no room for it */
 .inact-strip { position: fixed; left: 0; right: 0; bottom: 0; z-index: 1400; background: #1c1c1c; border-top: 1px solid #555; text-align: left; }
-.inact-strip-head { font: 12px monospace; color: #ddd; background: #333; padding: 2px 8px; white-space: nowrap; overflow: hidden; }
+/* the header wraps onto more rows in a narrow window: it was one clipped row, and save and the rest
+   of the file buttons at its end could not be reached. Only the note gives way (it is cut short) */
+.inact-strip-head { font: 12px monospace; color: #ddd; background: #333; padding: 2px 8px; display: flex; flex-wrap: wrap; align-items: center; row-gap: 3px; }
+.inact-strip-head > * { flex: none; white-space: nowrap; }
 .inact-strip-head button { font: inherit; background: #333; color: #aaa; border: 1px solid #666; padding: 0 6px; margin-right: 6px; }
 .inact-strip-head button.on { background: #6cf; border-color: #6cf; color: #111; }
 .inact-strip-head button:disabled { color: #555; border-color: #444; }
-.inact-strip-note { color: #888; margin-left: 6px; }
+.inact-strip-head > .inact-strip-note { color: #888; margin-left: 6px; flex: 1 1 8em; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .inact-strip-side { margin-right: 8px; padding-right: 6px; border-right: 1px solid #666; }
 .inact-strip-pick { font: inherit; background: #222; color: #ddd; border: 1px solid #666; margin-right: 6px; max-width: 320px; }
 .inact-strip-dur { margin-right: 6px; color: #aaa; }

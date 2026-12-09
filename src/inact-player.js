@@ -15,6 +15,7 @@ export const newInfo = () => ({
   countdown: ' 0.0', playerIndex: '', defaultDur: 2.0, maxDur: 0.0, holdDur: 0.0, holding: false,
   filename: '', dirty: false, hasplay: false, hasrecord: false, playing: false,
   canUndo: false, canRedo: false,
+  rate: 1,   // the show's rate (state.setRate): 1 as recorded
 })
 
 export function createInActPlayer ({ update, source = 'page', info = newInfo(), liveLog = openLiveLog({ source }), limit = 50, win = (typeof window === 'undefined' ? null : window) } = {}) {
