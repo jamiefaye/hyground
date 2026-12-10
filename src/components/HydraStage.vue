@@ -361,6 +361,15 @@
       // Option+digit in the editor's window: the sketch playing here has that cue (hyv's play library)
       const lib = hydraRenderer && (hydraRenderer as any).playLib;
       if (lib) lib.press(event.data.n, { immediate: !!event.data.immediate });
+    } else if (type === 'live-rewrite') {
+      // A parm session in an editor's window has ended, and its parmed code ran here: this stage's
+      // live gets the sketch it came to in that code's place, as the editor's own live does
+      // (EditorView liveResult), with the pass as cue 0, pressed as the sketch comes up, when there was one
+      const d = event.data; const drop = Array.isArray(d.drop) ? d.drop : [];
+      const n = stagePlayer.state.rewriteLive(d.from, d.to, d.pass ? (ent: any) => {
+        ent.cues = [{ n: 0, at: 0.05 }, ...(ent.cues || []).filter((c: any) => c.n !== 0 && !drop.includes(c.n))];
+      } : undefined);
+      console.log(`inact: a parm session ended in an editor: ${n} live ${n === 1 ? 'entry' : 'entries'} here now ${d.pass ? 'hold the sketch with its pass as cue 0' : 'hold the sketch it came to'}`);
     }
   };
 

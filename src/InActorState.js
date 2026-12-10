@@ -392,11 +392,13 @@ class InActorState {
   // sketch to come back to (its constants are calls for knobs, and its takes are not in it). The
   // entries holding that code get the sketch the session came to, baked, in its place; their
   // times and the cues pressed under them stay. So live shows a parm session as its result.
-  rewriteLive (from, to)
+  // `each(entry)`, when given, is called for every entry rewritten (the host may have something to
+  // say about its cues: a pass that came with the session is cue 0, pressed as the sketch comes up).
+  rewriteLive (from, to, each)
   {
     if (!from || typeof to !== 'string' || from === to) return 0
     let n = 0
-    for (const ent of this.recordA) if (ent.sketch === from || ent.sketch.endsWith(from)) { ent.sketch = to; n++ }
+    for (const ent of this.recordA) if (ent.sketch === from || ent.sketch.endsWith(from)) { ent.sketch = to; if (each) each(ent); n++ }
     if (n) this.liveChanged()
     return n
   }

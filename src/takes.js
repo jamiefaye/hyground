@@ -11,6 +11,9 @@
  *   cue(1, () => { play(t1_osc1, p_osc1) })
  *   //=== end takes ===
  *
+ * Cue 0 is the pass: the knobs as they were played, kept whole. It is a take like the others
+ * (key 0), baked as cue(0, ...) and run as they are, on request: Option+0.
+ *
  *   osc(p_osc1, 0.1, 0.8).out()            // a constant inside an expression reads it: () => time * p_x()
  *
  * A series is flat gap, value pairs in seconds: the first pair is the knob where it stood when
@@ -23,7 +26,7 @@
  */
 import { parseSketch } from './sketch-parse.js';
 
-export const CUES = 10; // Option+1 .. Option+9, Option+0
+export const CUES = 9; // the numbered cues on the strip, Option+1 .. Option+9 (Option+0 is cue 0, the pass)
 
 const HEAD = '//=== hyg takes v1 ===';
 const END = '//=== end takes ===';
@@ -55,7 +58,8 @@ export function createRecorder ({ coalesce = 0.03 } = {}) {
       let tr = tracks.get(key);
       if (!tr) {
         const v0 = home.get(key);
-        if (v0 === undefined || v0 === value) return;
+        if (v0 === undefined) { home.set(key, value); return; }   // no value when the recording began (the knob was not there yet): this is where it stood
+        if (v0 === value) return;
         tr = { points: [0, v0, t - t0, value], at: t, value };
         tracks.set(key, tr);
         return;
@@ -66,6 +70,7 @@ export function createRecorder ({ coalesce = 0.03 } = {}) {
       tr.value = value;
     },
     moved: key => tracks.has(key),
+    any: () => tracks.size > 0,
     end (t) { return { dur: Math.max(0, t - t0), parts: [...tracks].map(([key, tr]) => ({ key, points: tr.points })) }; },
   };
 }
@@ -75,6 +80,22 @@ export function measure (points) {
   let dur = 0;
   for (let i = 0; i < points.length; i += 2) dur += points[i];
   return { dur, count: points.length / 2 };
+}
+
+/**
+ * Fewer points for the same movement: a step that moves the value less than `tolerance` from the
+ * last one kept goes, and its time is added to the next. The first and the last point stay, so the
+ * take is as long as it was and ends where it ended.
+ */
+export function thinPoints (points, tolerance) {
+  if (!(tolerance > 0) || points.length <= 4) return points.slice();
+  const out = [points[0], points[1]]; let kept = points[1]; let gap = 0;
+  for (let i = 2; i + 1 < points.length; i += 2) {
+    gap += points[i];
+    if (i + 2 < points.length && Math.abs(points[i + 1] - kept) < tolerance) continue;
+    out.push(gap, points[i + 1]); kept = points[i + 1]; gap = 0;
+  }
+  return out;
 }
 
 /** The points as they are written: gaps to the millisecond, values to four figures (whole for a count). */
@@ -161,13 +182,13 @@ const callOf = (node, name, argc) => (node && node.type === 'CallExpression' && 
 
 /**
  * A block body as this file writes it: { params: Map(name -> { value, raw }), series: Map(name -> points),
- * cues: [{ n, plays: [{ series, param }], loop?, beats?, quant? }] }. Anything else in it (a hand has been at it: a loop(), a
+ * cues: [{ n, plays: [{ series, param }], loop?, beats?, quant? }] } (n 0: the pass). Anything else in it (a hand has been at it: a loop(), a
  * function, another statement) gives null, and the block is then left in the sketch as written.
  */
 export function parseTakes (body) {
   let ast, offset;
   try { ({ ast, offset } = parseSketch(body)); } catch { return null; }
-  const params = new Map(); const series = new Map(); const cues = [];
+  const params = new Map(); const series = new Map(); const cues = []; const seriesRaw = new Map();
   for (const st of ast.body) {
     if (st.type === 'VariableDeclaration' && st.kind === 'const' && st.declarations.length === 1 && st.declarations[0].id.type === 'Identifier') {
       const d = st.declarations[0];
@@ -175,7 +196,7 @@ export function parseTakes (body) {
       if (p && numberOf(p[0]) !== undefined) { params.set(d.id.name, { value: numberOf(p[0]), raw: body.slice(p[0].start - offset, p[0].end - offset) }); continue; }
       if (s && s[0].type === 'ArrayExpression') {
         const points = s[0].elements.map(numberOf);
-        if (points.length >= 2 && points.length % 2 === 0 && points.every(v => v !== undefined)) { series.set(d.id.name, points); continue; }
+        if (points.length >= 2 && points.length % 2 === 0 && points.every(v => v !== undefined)) { series.set(d.id.name, points); seriesRaw.set(d.id.name, body.slice(s[0].start - offset, s[0].end - offset)); continue; }
       }
       return null;
     }
@@ -195,7 +216,7 @@ export function parseTakes (body) {
         else return null;
       }
     }
-    if (!Number.isInteger(n) || fn.type !== 'ArrowFunctionExpression' || fn.params.length || fn.body.type !== 'BlockStatement') return null;
+    if (!Number.isInteger(n) || n < 0 || cues.some(k => k.n === n) || fn.type !== 'ArrowFunctionExpression' || fn.params.length || fn.body.type !== 'BlockStatement') return null;
     const plays = [];
     for (const ps of fn.body.body) {
       const a = ps.type === 'ExpressionStatement' ? callOf(ps.expression, 'play', 2) : null;
@@ -205,7 +226,53 @@ export function parseTakes (body) {
     cues.push({ n, plays, ...opts });
   }
   for (const c of cues) for (const p of c.plays) if (!series.has(p.series) || !params.has(p.param)) return null;
-  return { params, series, cues };
+  return { params, series, cues, seriesRaw };
+}
+
+/**
+ * The takes of a sketch as its text has them, with no parm: for a graph that edits the text.
+ *
+ *   readTakes(text) -> Map(cue -> { parts: [{ key, param, points }], dur, loop?, beats?, quant?, note?, channel? }) | null
+ *
+ * A part's key is its series' name in the block. null: no block, or one that is not as this file
+ * writes it.
+ */
+export function readTakes (text) {
+  const split = splitTakes(String(text));
+  const parsed = split && parseTakes(split.body);
+  if (!parsed) return null;
+  const takes = new Map();
+  for (const c of parsed.cues) {
+    const parts = c.plays.map(p => ({ key: p.series, param: p.param, points: parsed.series.get(p.series).slice() }));
+    if (parts.length) takes.set(c.n, { ...cueOptions(c), parts, dur: Math.max(...parts.map(p => measure(p.points).dur)) });
+  }
+  return takes;
+}
+
+/**
+ * The text again with its takes block holding these takes (as readTakes gave them, edited): names
+ * kept, the params as written, a series whose points did not change as written too (so a number
+ * typed by hand keeps its digits), a cue left with nothing to play gone with its series. The rest
+ * of the sketch is not touched. null when the text has no block this file can read.
+ */
+export function writeTakes (text, takes) {
+  text = String(text);
+  const split = splitTakes(text);
+  const parsed = split && parseTakes(split.body);
+  if (!parsed) return null;
+  const same = (a, b) => a && b && a.length === b.length && a.every((v, i) => v === b[i]);
+  const params = [...parsed.params].map(([name, p]) => `const ${name} = param(${p.raw})`);
+  const series = []; const lines = [];
+  for (const [n, take] of [...takes].sort((a, b) => a[0] - b[0])) {
+    const parts = (take.parts || []).filter(p => p.points && p.points.length >= 2 && parsed.params.has(p.param));
+    if (!parts.length) continue;
+    for (const p of parts) series.push(`const ${p.key} = series(${same(p.points, parsed.series.get(p.key)) ? parsed.seriesRaw.get(p.key) : `[${formatPoints(p.points, p.int)}]`})`);
+    lines.push(`cue(${n}, () => { ${parts.map(p => `play(${p.key}, ${p.param})`).join('; ')} }${optionsText(cueOptions(take))})`);
+  }
+  const block = [HEAD, NOTE, ...params, ...series, ...lines, END].join('\n');
+  const head = HEAD_RE.exec(text); const from = head.index + head[0].length;
+  const end = END_RE.exec(text.slice(from)); const stop = from + end.index + end[0].length;
+  return text.slice(0, head.index) + block + text.slice(stop);
 }
 
 /** Where a sketch reads each of these names as a value: Map(name -> [{ start, end }]). */

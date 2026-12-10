@@ -11,6 +11,7 @@ export const useAppStore = defineStore('app', {
       autoStage: false,     // whatever lands in a monitor goes to the stage too
       parmsToStage: false,  // parm sends the parmed sketch to the stage (as Shift does)
       autoParm: false,      // whatever lands in a monitor (or on the stage, live) is parmed on arrival
+      keepPass: false,      // leaving parm writes the pass (cue 0) though nobody kept it: for recording a performance (the `keep` beside 0 on the cue strip)
       parmLabels: true,     // a parmed constant's cell shows the knob's label (osc1) beside the value
       parmFaders: true,     // parm puts knobs on a controller's faders too (the XL3: faders first, then encoders); off, named constants alone
       generate: false,      // the shuffle makes a sketch with the generator instead of loading an example (Alt does either way)

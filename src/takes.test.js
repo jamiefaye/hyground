@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bakeTakes, createRecorder, cueOptions, cuesInText, firstFree, formatPoints, ingestTakes, measure, paramText, parseTakes, splitTakes } from './takes.js';
+import { bakeTakes, createRecorder, cueOptions, cuesInText, firstFree, formatPoints, ingestTakes, measure, paramText, parseTakes, readTakes, splitTakes, thinPoints, writeTakes } from './takes.js';
 import { parmSketch } from './Parm.js';
 
 test('the armed cue: the first free one, wrapping; itself when all are taken', () => {
@@ -145,4 +145,72 @@ test('a cue\'s loop, beats and quant are baked as its options and come back', ()
   assert.match(b.block, /cue\(6, .*\{ note: 36, channel: 10 \}\)/);
   assert.match(b.block, /\{ loop: true, quant: 'song' \}\)/);
   assert.equal(parseTakes('const p = param(1)\nconst s = series([0, 1, 1, 2])\ncue(1, () => { play(s, p) }, { loop: maybe })'), null, 'options a hand has changed: left as text');
+});
+
+test('cue 0, the pass: baked as a cue like the others, and back on its knobs', () => {
+  const source = 'osc(10, 0.1).rotate(0.5).out()';
+  const controls = parmSketch(source).controls;
+  const [freq, , rot] = controls;
+  const takes = new Map([
+    [0, { parts: [{ key: freq.key, points: [0, 10, 2, 14, 1, 20] }, { key: rot.key, points: [0, 0.5, 4, 1] }], loop: true }],
+    [2, { parts: [{ key: freq.key, points: [0, 20, 1, 5] }] }],
+  ]);
+  const tk = bakeTakes(takes, () => '20', source);
+  assert.ok(/^cue\(0, \(\) => \{ play\(.*\); play\(.*\) \}, \{ loop: true \}\)$/m.test(tk.block), tk.block);
+  assert.ok(!/^play\(/m.test(tk.block), 'nothing plays by itself');
+  const parsed = parseTakes(splitTakes(tk.block + '\n\nx').body);
+  assert.deepEqual(parsed.cues.map(c => c.n), [0, 2]);
+  // the whole way round
+  let text = source;
+  for (const c of [rot, freq]) text = text.slice(0, c.start) + paramText(tk.paramOf.get(c.key), c) + text.slice(c.end);
+  const back = ingestTakes(`${tk.block}\n\n${text}`, s => parmSketch(s));
+  assert.equal(back.taken, true);
+  assert.deepEqual(back.takes.get(0).parts.map(p => p.points), [[0, 10, 2, 14, 1, 20], [0, 0.5, 4, 1]]);
+  assert.equal(back.takes.get(0).loop, true);
+  // a play with no cue round it is not something this file writes: the block stays as text
+  assert.equal(parseTakes('const p = param(1)\nconst s = series([0, 1, 1, 2])\nplay(s, p)'), null);
+});
+
+test('thinning: small steps go, the length and the two ends stay', () => {
+  const pts = [0, 0, 1, 0.001, 1, 0.002, 1, 0.5, 1, 0.501, 1, 0.5005];
+  const thin = thinPoints(pts, 0.01);
+  assert.deepEqual(thin, [0, 0, 3, 0.5, 2, 0.5005]);
+  assert.equal(measure(thin).dur, measure(pts).dur);
+  assert.deepEqual(thinPoints(pts, 0), pts);
+  assert.deepEqual(thinPoints([0, 1, 2, 3], 10), [0, 1, 2, 3]);
+});
+
+test('the takes of a text, read and written with no parm: names kept, what did not change as written', () => {
+  const source = 'osc(10, 0.1).rotate(0.5).out()';
+  const [freq, , rot] = parmSketch(source).controls;
+  const tk = bakeTakes(new Map([
+    [0, { parts: [{ key: freq.key, points: [0, 10, 2, 14, 1, 20] }, { key: rot.key, points: [0, 0.5, 4, 1] }] }],
+    [2, { parts: [{ key: freq.key, points: [0, 20, 1, 5] }], loop: true, beats: 4 }],
+  ]), () => '20', source);
+  const text = `// mine\n${tk.block}\n\nosc(p_x, 0.1).out()\n`;
+  const takes = readTakes(text);
+  assert.deepEqual([...takes.keys()], [0, 2]);
+  assert.equal(takes.get(0).dur, 4);
+  assert.equal(takes.get(2).loop, true);
+  assert.equal(writeTakes(text, takes), text);                       // nothing changed: the same text
+  // an edit: cue 0's first knob trimmed, cue 2 no longer looping
+  const a = takes.get(0);
+  const next = new Map(takes);
+  next.set(0, { ...a, parts: [{ ...a.parts[0], points: [0, 14, 1, 20] }, a.parts[1]] });
+  next.set(2, { ...takes.get(2), loop: false });
+  const out = writeTakes(text, next);
+  assert.ok(out.includes(`const ${a.parts[0].key} = series([0, 14, 1, 20])`));
+  assert.ok(out.includes(`const ${a.parts[1].key} = series([0, 0.5, 4, 1])`));
+  assert.ok(/^cue\(2, .*, \{ beats: 4 \}\)$/m.test(out));
+  assert.ok(out.startsWith('// mine\n') && out.endsWith('\n\nosc(p_x, 0.1).out()\n'));
+  assert.deepEqual(readTakes(out).get(0).parts[0].points, [0, 14, 1, 20]);
+  // a cue with nothing left goes, its series with it; the params stay (the sketch reads them)
+  next.set(2, { ...takes.get(2), parts: [] });
+  const gone = writeTakes(text, next);
+  assert.ok(!gone.includes('cue(2') && !gone.includes('t2_'));
+  assert.equal((gone.match(/= param\(/g) || []).length, 2);
+  // no block, or one a hand has changed out of shape
+  assert.equal(readTakes(source), null);
+  assert.equal(writeTakes(source, takes), null);
+  assert.equal(readTakes(text.replace('cue(2,', 'cue(2, wob,')), null);
 });

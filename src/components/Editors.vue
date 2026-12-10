@@ -4,7 +4,7 @@
   import EditorView from './EditorView.vue';
   import { useAppStore } from '@/stores/app';
 
-  // The editors' options (monitors, limit height, auto stage, parms to stage, auto parm) are in
+  // The editors' options (monitors, limit height, auto stage, parms to stage; auto parm is the knob icon's latch, a long press) are in
   // the settings panel (gear on the stage's row), so the live view on the stage shares them.
   const appStore = useAppStore();
   const prefs = appStore.prefs;

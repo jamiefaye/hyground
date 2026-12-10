@@ -18,6 +18,10 @@
  * (start or stop a capture; Shift-g takes the gesture away), `gestureState(control)` -> 'rec' |
  * 'play' | 'held' | null marks the cell, `shown(control)` -> the value to show when it is not
  * the knob's own (a gesture playing).
+ * Takes (takes.js): while parmed a sketch's takes block is not in the text (its takes are on the
+ * knobs), so `takes()` -> a line saying what is there ('cue 0 \u00b7 2 series', '' for none) is shown
+ * above the first line, where the folded block stands when the sketch is not parmed, and a click
+ * on it is `openTakes()` (the host's graph).
  */
 import { Decoration, EditorView, ViewPlugin, WidgetType } from '@codemirror/view';
 import { Prec, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state';
@@ -114,9 +118,36 @@ class CellWidget extends WidgetType {
   }
 }
 
+// Where the takes block would be: a line above the text that says what the knobs hold
+class TakesWidget extends WidgetType {
+  constructor (hooks) { super(); this.hooks = hooks; }
+  eq (other) { return other.hooks === this.hooks; }
+  toDOM () {
+    const row = document.createElement('div');
+    row.className = 'parm-takes';
+    const mark = row.appendChild(document.createElement('span'));
+    mark.className = 'cm-baked-fold';
+    mark.title = 'The takes of this sketch: while parmed they are on the knobs, not in the text. Click: the graph. Leaving parm writes them back as a block here';
+    mark.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); if (this.hooks.openTakes) this.hooks.openTakes(); });
+    row.parmWidget = this; this.dom = row; this.mark = mark; this.shown = null;
+    this.refresh();
+    return row;
+  }
+  refresh () {
+    if (!this.dom) return;
+    const text = this.hooks.takes ? this.hooks.takes() || '' : '';
+    if (text === this.shown) return;
+    this.shown = text;
+    this.mark.textContent = text ? `\u25b8 ${text} \u00b7 on the knobs` : '';
+    this.dom.style.display = text ? '' : 'none';
+  }
+  ignoreEvent () { return true; }
+}
+
 function buildCells (state, parm) {
   if (!parm || state.doc.toString() !== parm.source) return Decoration.none;
   const b = new RangeSetBuilder();
+  if (parm.takes) b.add(0, 0, Decoration.widget({ widget: new TakesWidget(parm), block: true, side: -1 }));
   const controls = [...parm.controls].filter(c => c.start !== undefined && c.end > c.start && c.end <= state.doc.length).sort((x, y) => x.start - y.start);
   let last = -1;
   for (const c of controls) {
@@ -144,13 +175,14 @@ const ticker = ViewPlugin.fromClass(class {
   constructor (view) {
     this.timer = setInterval(() => {
       if (!view.state.field(parmField).parm) return;
-      for (const el of view.contentDOM.querySelectorAll('.parm-cell')) if (el.parmWidget) el.parmWidget.refresh();
+      for (const el of view.contentDOM.querySelectorAll('.parm-cell, .parm-takes')) if (el.parmWidget) el.parmWidget.refresh();
     }, 100);
   }
   destroy () { clearInterval(this.timer); }
 });
 
 const theme = EditorView.baseTheme({
+  '.parm-takes': { padding: '0 0 1px 0', opacity: '1' },
   '.parm-cell': {
     display: 'inline-block', position: 'relative', padding: '0 5px 3px 4px', margin: '0 1px', borderRadius: '3px', cursor: 'ns-resize',
     userSelect: 'none', whiteSpace: 'nowrap', lineHeight: '1.2', verticalAlign: 'baseline', outline: 'none',

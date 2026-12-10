@@ -12,7 +12,7 @@
   import { bakeSketch, BEATS, ingest, orphanPrelude, remembers, splitBaked, STEPS } from '../gesture.js';
   import { portal } from 'hydra-synth/src/lib/windows.js';
   import { beatsRuler, createTimeline, fromPairs, secondsRuler, toPairs, trim } from 'strips';
-  import { cueOptions, bakeTakes, createRecorder, CUES, cuesInText, firstFree, ingestTakes, measure, paramText, splitTakes } from '../takes.js';
+  import { cueOptions, bakeTakes, createRecorder, CUES, cuesInText, firstFree, formatPoints, ingestTakes, measure, paramText, readTakes, splitTakes, thinPoints, writeTakes } from '../takes.js';
   import { createPlay } from 'hydra-synth/extensions/play';
   import InActorPanel from './InActorPanel.vue';
   import { RandomHydra } from '../RandomHydra.js';
@@ -408,7 +408,8 @@
   // Parmed: a click leaves parm, and leaving bakes: the knobs where they stand, the takes and the
   // cycles become the sketch's text (leaveParm). Cmd-Z in the editor is the way back.
   function parm (evt) {
-    if (parmed.value) { leaveParm(); return; }
+    if (latchPressed) { latchPressed = false; return; }   // the click that ends a long press
+    if (parmed.value) { if (latched.value) setLatch(false); leaveParm(); return; }
     const text = nextSketch.value || sketch.value;
     const opts = {
       label: evt.altKey ? 'digit' : 'index',
@@ -422,6 +423,33 @@
     if (baked && baked.edited && remembers(baked.hash)) { edited.value = { text, opts }; return; }
     parmNow(text, opts);
   }
+  // The latch: a long press on the knob icon holds parm down. It is the auto parm preference (`prefs.autoParm`, once a box in
+  // settings, now only here): while it is on, a sketch that is run or pulled in is parmed as it arrives (what the
+  // one before did is baked, one undo back), so the knobs stay under the hands between changes. A
+  // click still leaves parm, and lets the latch go with it: one press is always the way out.
+  const prefs = useAppStore().prefs;
+  const latched = computed(() => !!prefs.autoParm);
+  function setLatch (on) {
+    prefs.autoParm = !!on;
+    takeLog(on ? 'parm latched: what runs next is parmed on arrival' : 'parm latch off');
+  }
+  const LATCH_MS = 500;
+  let latchTimer = null; let latchPressed = false;
+  function parmDown (evt) {
+    if (evt.button) return;
+    latchPressed = false;
+    clearTimeout(latchTimer);
+    latchTimer = setTimeout(() => {
+      latchTimer = null; latchPressed = true;
+      const on = !latched.value;
+      setLatch(on);
+      say(on ? 'parm latched: it stays on through a run or a new sketch (click the knob to leave)' : 'parm latch off', 4000);
+      if (on && !parmed.value) parm({ altKey: evt.altKey, metaKey: evt.metaKey, shiftKey: evt.shiftKey });
+    }, LATCH_MS);
+  }
+  // released early or slid off: a plain click, or nothing. (After a long press the click that follows is swallowed in parm.)
+  function parmUp () { clearTimeout(latchTimer); latchTimer = null; }
+  function parmOff () { parmUp(); latchPressed = false; }
   const edited = ref(null);   // { text, opts } while the hand-edit question is up
   function answerEdited (prefer) {
     const q = edited.value;
@@ -435,6 +463,7 @@
   // constant again with its gesture playing on the knob, and the editor shows the sketch without the block.
   function parmNow (text, { label = 'index', showCode = false, toStage = props.autoStage || props.parmsToStage, prefer = 'block' } = {}) {
     if (parmed.value) overtaken();
+    textGraph.value = false;   // the graph, if it was open on the text, is parm's from here
     const ing = ingest(text, s => parmSketch(s, { label }), { prefer });
     // then the takes block (takes.js): each param's place is a constant again, with its takes on that knob
     const tk = ingestTakes(ing.source, s => parmSketch(s, { label }));
@@ -474,6 +503,7 @@
     setLocalSketch(code, toStage);
     watchAssigns(r);
     watchTouches();
+    startPass();
   }
 
   // ---- gestures: a looped knob movement on a parm, baked as a Hydra array (gesture.js; the runtime is window.parm.gesture)
@@ -508,7 +538,7 @@
     toggleGesture(lastTouched, e.shiftKey);
   }
   onMounted(() => { window.addEventListener('keydown', gestureKey); window.addEventListener('keydown', cueKey, true); });
-  onBeforeUnmount(() => { window.removeEventListener('keydown', gestureKey); window.removeEventListener('keydown', cueKey, true); if (gestUnwatch) gestUnwatch(); endTake(false); stopTakes(); closeGraph(); if (graphPortal) graphPortal.close(); });
+  onBeforeUnmount(() => { window.removeEventListener('keydown', gestureKey); window.removeEventListener('keydown', cueKey, true); if (gestUnwatch) gestUnwatch(); if (knobWait) clearInterval(knobWait); endTake(false); stopTakes(); closeGraph(); if (graphPortal) graphPortal.close(); });
 
   // ---- takes: knob movements recorded as played and fired by a cue, Option+digit (takes.js; baked for hyv's play library).
   // The strip arms where the next recording goes: `loop` is the gesture above, a number a cue. g starts
@@ -517,14 +547,18 @@
   const takes = ref(new Map());        // cue -> { parts: [{ key, slot, points, int }], dur }
   const textCues = ref(new Set());     // cues the sketch registers in its own text: not ours to replace
   const armed = ref(1);                // 0: the loop; 1..10: the cue the next take goes to
-  const recording = ref(false);
+  // The cues being recorded now. Several can run at once: g starts and ends the armed one and another
+  // can be armed meanwhile; cue 0, the pass, runs beside them from when the sketch is parmed.
+  const recCues = ref(new Set());
+  const recording = computed(() => [...recCues.value].some(n => n !== 0));   // a numbered cue is recording
+  const recArmed = computed(() => armed.value !== 0 && recCues.value.has(armed.value));
   // What was recorded, cleared or edited since the parm began and is not in the sketch's text yet.
   // Leaving parm writes it there (leaveParm); with none of it and no knob moved, leaving changes nothing.
   const unbaked = ref(new Set());
   const unbakedText = computed(() => [...unbaked.value].join(', '));
   const parmTip = computed(() => (parmed.value
-    ? 'Leave parm: the knobs, takes and cycles are written into the sketch (Cmd-Z in the editor takes that back)'
-    : 'Parm: constants to knobs (Shift: stage too, Alt: digit labels, Meta: show code)'));
+    ? `Leave parm: the knobs, takes and cycles are written into the sketch (Cmd-Z in the editor takes that back)${latched.value ? '. Latched: the click lets the latch go too' : '. Hold: latch parm on'}`
+    : `Parm: constants to knobs (Shift: stage too, Alt: digit labels, Meta: show code). Hold: latch it on, so a run or a new sketch is parmed on arrival${latched.value ? ' (latched now; hold again to let go)' : ''}`));
   // ---- the graph: one cue's take as strips on a timeline (~/hydrastuff/strips), under the editor.
   // It shows the cue last recorded, fired or clicked; the playhead runs when that cue is fired.
   const graphOpen = ref(false);
@@ -539,7 +573,20 @@
   // An edit made in the graph: the timeline has worked out the new strips; they become the take, through the undo
   function graphEdit ({ label, tracks }) {
     const n = shownCue.value; const take = takes.value.get(n);
-    if (!take || !parmed.value || recording.value) { drawGraph(); return; }
+    if (take && textGraph.value && !parmed.value) {
+      const byId = new Map(tracks.map(tr => [tr.id, tr]));
+      const parts = take.parts.map(p => ({ ...p, points: toPairs((byId.get(p.key) || { points: [] }).points) })).filter(p => p.points.length >= 2);
+      const next = new Map(takes.value); next.set(n, { ...take, parts });
+      writeGraphText(next, `cue ${n}: ${label}`);
+      return;
+    }
+    if (!take || !parmed.value || (n && recs.has(n))) { drawGraph(); return; }
+    // the pass still running over cue 0: an edit ends it first (kept, since cue 0 is there); if that
+    // changed the take, the strips drawn were the old ones and the edit is to be made again
+    if (n === 0 && recs.has(0)) {
+      endTake(true, 0);
+      if (takes.value.get(0) !== take) { drawGraph(); say('the pass was still running: it is in cue 0 now. Make the edit again', 6000); return; }
+    }
     const byId = new Map(tracks.map(tr => [tr.id, tr]));
     const parts = take.parts.map(p => ({ ...p, points: toPairs((byId.get(p.key) || { points: [] }).points) })).filter(p => p.points.length >= 2);
     pushUndo();
@@ -551,6 +598,7 @@
   }
   function graphTracks () {
     const take = takes.value.get(shownCue.value);
+    if (take && textGraph.value && !parmed.value) return take.parts.map(part => ({ id: part.key, label: part.param, points: fromPairs(part.points) }));
     if (!take || !parmed.value) return [];
     const byKey = new Map(parmed.value.controls.map(c => [c.key, c]));
     return take.parts.map((part) => {
@@ -559,7 +607,7 @@
     });
   }
   function drawGraph () {
-    if (!graphOpen.value || !parmed.value) { closeGraph(); return; }
+    if (!graphOpen.value || !(parmed.value || textGraph.value)) { closeGraph(); return; }
     nextTick(() => {
       if (!graphEl.value || !graphOpen.value) return;
       const fresh = !timeline;
@@ -606,6 +654,53 @@
     step();
   }
   watch([graphOpen, shownCue], drawGraph);
+
+  // ---- the graph with no parm: the takes a sketch has in its text (its takes block), read from
+  // the text and written back into it. Nothing is parmed: no knob is taken, the text stays text.
+  // An edit is one step of the editor's own history (Cmd-Z there takes it back) and the sketch
+  // runs again with it, so the cue's key plays it as edited. Recording is parm's.
+  const textGraph = ref(false);
+  const hasTakesBlock = computed(() => !parmed.value && !!splitTakes(nextSketch.value || ''));
+  const cueList = computed(() => [...takes.value.keys()].sort((a, b) => a - b));
+  function openTextGraph () {
+    if (parmed.value) return;
+    const read = readTakes(nextSketch.value || '');
+    if (!read || !read.size) { say(read ? 'the takes block has no cue to show' : 'the takes block was changed by hand into something the graph cannot read: it stays as text', 6000); return; }
+    takes.value = read;
+    if (!read.has(shownCue.value)) shownCue.value = [...read.keys()].sort((a, b) => a - b)[0];
+    textGraph.value = true; graphOpen.value = true;
+    drawGraph();
+  }
+  function closeTextGraph () {
+    if (!textGraph.value) return;
+    textGraph.value = false;
+    if (!parmed.value) { graphOpen.value = false; takes.value = new Map(); closeGraph(); if (graphPortal) graphPortal.close(); }
+  }
+  const toggleTextGraph = () => (textGraph.value ? closeTextGraph() : openTextGraph());
+  function writeGraphText (next, label) {
+    const text = writeTakes(nextSketch.value || '', next);
+    if (text === null) { say('the takes block no longer reads: nothing written', 6000); drawGraph(); return; }
+    takes.value = readTakes(text) || new Map();
+    if (text !== nextSketch.value) {
+      nextSketch.value = text;
+      commitToEditor(text);
+      setLocalSketch(text);
+      takeLog(`${label} (written into the sketch; Cmd-Z in the editor takes it back)`);
+      say(`${label} (Cmd-Z in the editor takes it back)`);
+    }
+    if (!takes.value.size) { closeTextGraph(); return; }
+    if (!takes.value.has(shownCue.value)) shownCue.value = cueList.value[0];
+    drawGraph();
+  }
+  // the text changed under the graph (typing, an undo, another sketch): the graph follows it, or closes
+  watch(nextSketch, (text) => {
+    if (!textGraph.value || parmed.value) return;
+    const read = readTakes(text || '');
+    if (!read || !read.size) { closeTextGraph(); return; }
+    takes.value = read;
+    if (!read.has(shownCue.value)) shownCue.value = [...read.keys()].sort((a, b) => a - b)[0];
+    drawGraph();
+  });
   // where the graph sits: right under the bar, or at the foot of the window; remembered
   const graphAt = ref(localStorage.getItem('hyg.graphAt') === 'bottom' ? 'bottom' : 'top');
   // Detached: the graph in a window of its own (hyv's portal: a popup, or a box over the page when
@@ -666,14 +761,17 @@
 
   // ---- the buttons beside the strip: rec is g; run and clear act on the cue they name, which is the
   // armed one when it has a take, else the one last recorded, run or clicked
-  const targetCue = computed(() => (takes.value.has(armed.value) ? armed.value : takes.value.has(shownCue.value) ? shownCue.value : 0));
+  // (null: none. 0 is a cue, the pass; armed 0 is the cycle, which is not one)
+  const targetCue = computed(() => (armed.value !== 0 && takes.value.has(armed.value) ? armed.value : takes.value.has(shownCue.value) ? shownCue.value : null));
+  const cueKeyName = n => (n < 10 ? `Option+${n}` : `Shift+Option+${n - 10}`);
   function recButton () {
     if (armed.value === 0 && !lastTouched) { say('turn a knob first: a cycle records the knob last touched', 4000); return; }
     toggleGesture(lastTouched, false);
   }
   function clearCue () {
     const n = targetCue.value;
-    if (!n || recording.value) return;
+    if (n === null || (n && recs.has(n))) return;
+    if (n === 0) endTake(false, 0);   // a pass being added to it goes with it
     pushUndo();
     takes.value.delete(n); noteTake(n, true);
     say(`cue ${n}: cleared (undo brings it back)`);
@@ -685,7 +783,13 @@
     if (!cleared) unbaked.value.add(`cue ${n}`);
     else if (!had) unbaked.value.add(`cue ${n} cleared`);
   }
-  let recorder = null; let recTimer = null; let noteTimer = null;
+  const recs = new Map();   // cue -> { n, recorder, start, dub }, the recordings running
+  let recTimer = null; let noteTimer = null;
+  function noteRecs () {
+    recCues.value = new Set(recs.keys());
+    if (recs.size && !recTimer) recTimer = setInterval(sampleTake, 16);
+    else if (!recs.size && recTimer) { clearInterval(recTimer); recTimer = null; }
+  }
   // The takes' clock is sketch time: seconds as the monitor's Hydra counts them, the show's rate
   // times the sketch's speed (which may itself be on a knob). A take is recorded on it and played
   // on it, so it keeps its place against the picture, and baked (where the play library runs on
@@ -703,27 +807,34 @@
     if (ms && text) noteTimer = setTimeout(() => { noteTimer = null; if (gestNote.value === text) gestNote.value = ''; }, ms);
   }
   function arm (n, evt) {
-    if (recording.value) return;
     if (n !== 0 && evt && evt.shiftKey) {
-      if (takes.value.has(n)) { pushUndo(); takes.value.delete(n); noteTake(n, true); say(`cue ${n}: cleared (undo brings it back)`); }
+      if (takes.value.has(n) && !recs.has(n)) { pushUndo(); takes.value.delete(n); noteTake(n, true); say(`cue ${n}: cleared (undo brings it back)`); }
       return;
     }
     if (n !== 0 && textCues.value.has(n) && !takes.value.has(n)) { say(`cue ${n} is the sketch's own (cue(${n}, ...) in its text)`); return; }
     armed.value = n;
     showCue(n);
     if (n === 0) say('cycle: g on a cell records that knob, repeating on the beat grid', 4000);
-    else say(takes.value.has(n) ? `cue ${n} armed: g adds to the take that is there (clear it first to start again)` : `cue ${n} armed: g records`, 4000);
+    else if (recs.has(n)) say(`cue ${n} is recording: g ends it`, 4000);
+    else say(takes.value.has(n) ? `cue ${n} armed: g adds to the take that is there (clear it first to start again)` : `cue ${n} armed: g records${recording.value ? ' it beside what is recording now' : ''}`, 4000);
   }
+  // Every recording running hears every live knob. A numbered cue records hands: a knob another cue
+  // is playing is not in it until a hand comes on it. Cue 0, the pass, records what the knob did,
+  // whoever moved it, so a cue pressed during the pass is in it as plain movement.
+  const played = new Map();   // slot -> the value a take's player last left there
   function sampleTake () {
-    if (!recorder) return;
+    if (!recs.size) return;
     const t = seconds();
     for (const c of liveControls()) {
       const v = knobValue(c);
-      if (dub && dub.players.has(c.slot)) {
-        if (v === dub.wrote.get(c.slot)) continue;   // where the old take put it: not a hand
-        handOn(c);                                   // moved by something with no event of its own
+      if (played.has(c.slot) && played.get(c.slot) !== v) played.delete(c.slot);   // moved since: no longer a player's
+      for (const r of recs.values()) {
+        if (r.dub && r.dub.players.has(c.slot)) {
+          if (v === r.dub.wrote.get(c.slot)) continue;   // where the old take put it: not a hand
+          handOn(c, r);                                  // moved by something with no event of its own
+        } else if (r.n !== 0 && played.has(c.slot)) continue;
+        r.recorder.sample(t, c.key, v);
       }
-      recorder.sample(t, c.key, v);
     }
   }
   // Overdub: recording onto a cue that has a take plays that take while it records. A knob the old
@@ -731,56 +842,74 @@
   // cell, the dice); from then on it is the hand's for the rest of the pass and is recorded.
   // what the takes do, in the console (the bar's notes go by quickly): prefix `take:`
   const takeLog = (...a) => console.log('take:', ...a);
-  const sinceRec = () => (recorder ? `${(seconds() - recStart).toFixed(2)} s` : '');
-  let recStart = 0;
+  const sinceRec = r => `${(seconds() - r.start).toFixed(2)} s`;
   const describeTake = t => t.parts.map(p => `${p.key} ${measure(p.points).count} pts ${measure(p.points).dur.toFixed(2)} s`).join(', ');
-  let dub = null;   // { n, old, players: Map(slot -> player), wrote: Map(slot -> value read back after the take's last write) }
-  function handOn (c) {
-    if (!dub || !c) return;
-    const p = dub.players.get(c.slot);
-    if (!p) return;
-    try { p.stop(); } catch (e) { /* already ended */ }
-    dub.players.delete(c.slot);
-    takeLog(`cue ${dub.n}: hand on ${c.key} at ${sinceRec()}, the old take lets go of it`);
+  const cueName = n => (n ? `cue ${n}` : 'cue 0 (the pass)');
+  // a recording's dub: { n, old, players: Map(slot -> player), wrote: Map(slot -> value read back after the take's last write) }
+  function handOn (c, only = null) {
+    if (!c) return;
+    for (const r of only ? [only] : [...recs.values()]) {
+      const p = r.dub && r.dub.players.get(c.slot);
+      if (!p) continue;
+      try { p.stop(); } catch (e) { /* already ended */ }
+      r.dub.players.delete(c.slot);
+      takeLog(`${cueName(r.n)}: hand on ${c.key} at ${sinceRec(r)}, the old take lets go of it`);
+    }
   }
   function toggleTake (clear = false) {
     if (!parmed.value) return;
-    if (clear && !recording.value) { if (takes.value.has(armed.value)) { pushUndo(); takes.value.delete(armed.value); noteTake(armed.value, true); say(`cue ${armed.value}: cleared (undo brings it back)`); } return; }
-    if (recording.value) { endTake(true); return; }
-    const live = liveControls();
-    if (!live.length) { say('no live knobs in this sketch to record'); return; }
-    const old = takes.value.get(armed.value);
-    stopTakes();
-    recorder = createRecorder();
-    recStart = seconds();
-    recorder.start(recStart, new Map(live.map(c => [c.key, knobValue(c)])));
-    recording.value = true;
-    takeLog(old ? `cue ${armed.value}: overdub starts over ${describeTake(old)}` : `cue ${armed.value}: recording starts (${live.length} live knobs)`);
-    if (old) {
-      dub = { n: armed.value, old, players: new Map(), wrote: new Map(live.map(c => [c.slot, knobValue(c)])) };
-      fireTake(armed.value, dub);
-    }
-    recTimer = setInterval(sampleTake, 16);
-    say(old ? `adding to cue ${armed.value}: it plays, turn knobs to add or redo them, g ends` : `recording cue ${armed.value}: turn knobs, g ends`, 0);
-  }
-  function endTake (keep) {
-    if (!recorder) return;
-    sampleTake();
-    const take = recorder.end(seconds());
-    recorder = null; recording.value = false;
-    if (recTimer) { clearInterval(recTimer); recTimer = null; }
-    const over = dub; dub = null;
-    if (over) stopTakes();
-    if (!keep || !parmed.value) return;
-    if (!take.parts.length) { takeLog('ended: no knob moved'); say(over ? `cue ${over.n}: nothing added, no knob moved` : 'nothing recorded: no knob moved'); return; }
     const n = armed.value;
+    if (clear && !recs.has(n)) { if (takes.value.has(n)) { pushUndo(); takes.value.delete(n); noteTake(n, true); say(`cue ${n}: cleared (undo brings it back)`); } return; }
+    if (recs.has(n)) { endTake(true, n); return; }
+    startTake(n);
+  }
+  // A recording onto cue n begins; whatever else is recording or playing goes on.
+  // (the pass, cue 0, is an overdub only from the top: started any other way, cue 0 is not playing
+  // and the pass is a new one, which takes cue 0's place if it is kept)
+  function startTake (n, over = n !== 0) {
+    const live = liveControls();
+    if (!live.length) { if (n) say('no live knobs in this sketch to record'); return false; }
+    const old = over ? takes.value.get(n) : undefined;
+    const r = { n, recorder: createRecorder(), start: seconds(), dub: null };
+    r.recorder.start(r.start, new Map(live.map(c => [c.key, knobValue(c)])));
+    recs.set(n, r);
+    takeLog(old ? `${cueName(n)}: overdub starts over ${describeTake(old)}` : `${cueName(n)}: recording starts (${live.length} live knobs)`);
+    if (old) {
+      r.dub = { n, old, players: new Map(), wrote: new Map(live.map(c => [c.slot, knobValue(c)])) };
+      fireTake(n, r.dub);
+    }
+    noteRecs();
+    if (n) say(old ? `adding to cue ${n}: it plays, turn knobs to add or redo them, g ends` : `recording cue ${n}: turn knobs, g ends`, 0);
+    return true;
+  }
+  // End one recording (`only`, a cue number) or all of them. With all, the pass goes into cue 0
+  // only when it was an overdub of it (from the top); a pass nobody asked to keep is let go.
+  function endTake (keep, only) {
+    const list = only === undefined ? [...recs.values()] : recs.has(only) ? [recs.get(only)] : [];
+    if (!list.length) return;
+    sampleTake();
+    for (const r of list) endOne(r, keep && (only !== undefined || r.n !== 0 || !!r.dub));
+    noteRecs();
+  }
+  // what a knob's steps may be thinned by in the pass: a four-hundredth of its range (a count or a log knob: not at all)
+  const thinBy = c => (c && c.curve !== 'int' && c.curve !== 'log' && isFinite(c.min) && isFinite(c.max) ? Math.abs(c.max - c.min) / 400 : 0);
+  const bakedSize = parts => parts.reduce((sum, p) => sum + formatPoints(p.points, p.int).length, 0);
+  function endOne (r, keep) {
+    const take = r.recorder.end(seconds());
+    recs.delete(r.n);
+    const over = r.dub; const n = r.n;
+    if (over) for (const p of over.players.values()) { try { p.stop(); } catch (e) { /* already ended */ } }
+    if (!keep || !parmed.value) { if (n === 0 && parmed.value && take.parts.length) takeLog('the pass ended, not kept'); return; }
+    if (!take.parts.length) { takeLog(`${cueName(n)}: ended, no knob moved`); say(over ? `cue ${n}: nothing added, no knob moved` : 'nothing recorded: no knob moved'); return; }
     const byKey = new Map(parmed.value.controls.map(c => [c.key, c]));
     let parts = take.parts.filter(p => byKey.has(p.key)).map(p => ({ ...p, slot: byKey.get(p.key).slot, int: byKey.get(p.key).curve === 'int' }));
+    if (n === 0) parts = parts.map(p => ({ ...p, points: thinPoints(p.points, thinBy(byKey.get(p.key))) }));
     let added = '';
-    if (over && over.n === n) {
+    const base = over && takes.value.get(n);   // as it is now: it may have been edited since the overdub began
+    if (base) {
       // the old take's knobs stay; a knob the hand took keeps its old movement up to the touch and has the new from there
       const fresh = new Map(parts.map(p => [p.key, p]));
-      const redone = []; const kept = over.old.parts.map((o) => {
+      const redone = []; const kept = base.parts.map((o) => {
         const p = fresh.get(o.key);
         if (!p) return o;
         fresh.delete(o.key); redone.push(o.key);
@@ -795,17 +924,75 @@
     const points = parts.reduce((sum, p) => sum + measure(p.points).count, 0);
     pushUndo();
     takes.value.set(n, { ...cueOptions(takes.value.get(n)), parts, dur });   // recorded over: the cue keeps how it plays
-    takeLog(`cue ${n}: ${added || 'recorded'}; ${describeTake({ parts })}`);
+    takeLog(`${cueName(n)}: ${added || 'recorded'}; ${describeTake({ parts })}`);
     noteTake(n);
     showCue(n);
-    say(added ? `cue ${n}: ${added}; now ${dur.toFixed(1)} s on ${parts.map(p => p.key).join(', ')} (undo takes it back)` : `cue ${n}: ${dur.toFixed(1)} s, ${points} points on ${parts.map(p => p.key).join(', ')} (Option+${n % 10} plays it)`, 8000);
-    if (!added) armed.value = firstFree(cuesTaken(), n);   // after an overdub the cue stays armed: another pass adds more
+    const size = `${points} points, about ${(bakedSize(parts) / 1000).toFixed(1)} KB of text when written`;
+    if (n === 0) say(`cue 0: ${added ? added + '; now ' : ''}${dur.toFixed(1)} s on ${parts.map(p => p.key).join(', ')}; ${size}. Trim it in the graph; Option+0 plays it`, 10000);
+    else say(added ? `cue ${n}: ${added}; now ${dur.toFixed(1)} s on ${parts.map(p => p.key).join(', ')} (undo takes it back)` : `cue ${n}: ${dur.toFixed(1)} s, ${points} points on ${parts.map(p => p.key).join(', ')} (Option+${n} plays it)`, 8000);
+    if (n && !added && armed.value === n) armed.value = firstFree(cuesTaken(), n);   // after an overdub the cue stays armed: another pass adds more
+  }
+
+  // ---- cue 0, the pass: every live knob from the sketch's start, recorded without being asked.
+  // It begins when the sketch is parmed (and again at `top`) and is nothing until it is kept: the
+  // `0` on the strip ends it and makes it cue 0's take, to be trimmed in the graph. Cue 0 is then
+  // a cue like the others: it plays when it is asked to (Option+0, a right-click on 0, a press a
+  // show recorded), has loop, fit and start, and is baked as cue(0, ...). A sketch that is just
+  // run does not play it: the knobs are where they stood. A new pass kept takes cue 0's place;
+  // from the top (`top`) cue 0 plays and the pass is an overdub of it, a knob a hand (or another
+  // cue) comes on being the new pass's from there.
+  let knobWait = null;
+  function whenKnobs (fn) {
+    const pm = parmed.value; let tries = 0;
+    if (knobWait) clearInterval(knobWait);
+    // the knobs are there once the sketch has run (the ones inside arrow functions at its first frame)
+    knobWait = setInterval(() => {
+      if (parmed.value !== pm) { clearInterval(knobWait); knobWait = null; return; }
+      const live = liveControls();
+      if (++tries < 40 && live.some(c => knobValue(c) === undefined)) return;
+      clearInterval(knobWait); knobWait = null;
+      fn();
+    }, 50);
+  }
+  const startPass = (over = false) => whenKnobs(() => { if (!recs.has(0)) startTake(0, over); });
+  function passButton (evt) {
+    if (!parmed.value) return;
+    if (evt && evt.shiftKey) {
+      endTake(false, 0);
+      if (takes.value.has(0)) { pushUndo(); takes.value.delete(0); noteTake(0, true); say('cue 0: cleared (undo brings it back); `top` starts a new pass'); }
+      return;
+    }
+    const r = recs.get(0);
+    if (r && !r.dub && !r.recorder.any()) { say('cue 0: nothing to keep yet, no knob has moved since the pass began', 4000); return; }
+    if (r) endTake(true, 0);
+    if (takes.value.has(0)) { graphOpen.value = true; showCue(0); if (!r) say('cue 0: the pass as kept. Option+0 or a right-click plays it; `top` starts the sketch again with it playing, and a knob you touch is recorded over it from there', 6000); return; }
+    say('no pass running: `top` starts the sketch again, and a pass with it', 5000);
+  }
+  // From the top: the sketch starts again as a new instance (hush, time 0) with cue 0 as it now is
+  // playing, and a new pass records over it.
+  function fromTop () {
+    const pm = parmed.value;
+    if (!pm) return;
+    endTake(true);
+    stopTakes();
+    const h = renderer();
+    if (h) {
+      try { h.synth.hush(); } catch (e) { console.warn('take: no hush here', e); }
+      Promise.resolve(h.eval(pm.code)).catch(err => console.error('Hydra eval error:', err));
+    }
+    if (pm.toStage && !props.stage) sendToStage(pm.code, { ...sketchInfoRef.value, key: true });
+    takeLog(`from the top: the sketch starts again${takes.value.has(0) ? ' with cue 0 playing' : ''}, a new pass with it`);
+    say(takes.value.has(0) ? 'from the top: cue 0 plays, a knob you touch is recorded over it; `0` keeps the pass' : 'from the top: a new pass; `0` keeps it', 6000);
+    startPass(true);
   }
   // Playback while parmed: one player to a knob on this window's clock, written through setKnob
   const hydraClock = () => (window.parm && window.parm.clock ? window.parm.clock() : { bpm: 60, beat: seconds(), live: false });
   const takePlay = createPlay({ now: seconds, bpm: () => hydraClock().bpm, beat: () => hydraClock().beat, warn: (...a) => console.warn('take:', ...a) });
   // a take's cue started (or was stopped by a press): live notes it with the sketch that is up, as it does a sketch's own cue
-  takePlay.onCue((n) => { if (inActState && inActState.cueDone) inActState.cueDone(n); });
+  takePlay.onCue((n) => { const st = liveState(); if (st && st.cueDone) st.cueDone(n); });
+  // Whose live this view's sketches are in: its own panel's player, or on the stage the stage's
+  // (the panel there is a view of that player and reports no state of its own)
+  const liveState = () => inActState || (props.player && props.player.state) || null;
   const cued = new Map();              // cue -> the take its players were set up for (a changed take is set up again)
   const going = ref(new Map());        // cue -> 'waiting' | 'playing', for the strip
   function noteGoing () {
@@ -817,7 +1004,7 @@
   const takeParams = new Map();   // slot -> param (so a second take on a knob takes over from the first)
   let takeTimer = null;
   function stopTakes () {
-    takePlay.reset(); takeParams.clear(); cued.clear(); noteGoing();
+    takePlay.reset(); takeParams.clear(); cued.clear(); played.clear(); noteGoing();
     if (takeTimer) { clearInterval(takeTimer); takeTimer = null; }
   }
   // A cue pressed. Its take plays through the play library's own cue, so loop, beats and quant here
@@ -849,7 +1036,7 @@
       let last;
       const player = takePlay.play(takePlay.series(part.points), takeParams.get(c.slot), (v) => {
         const w = part.int ? Math.round(v) : v;
-        if (w !== last) { last = w; setKnob(c, w); if (into) into.wrote.set(c.slot, knobValue(c)); }
+        if (w !== last) { last = w; setKnob(c, w); const now = knobValue(c); played.set(c.slot, now); if (into) into.wrote.set(c.slot, now); }
         return w;
       });
       if (into) into.players.set(c.slot, player);
@@ -866,6 +1053,12 @@
     if (!take || recording.value) return;
     const next = { ...take, ...change };
     if (next.quant !== 'song' && next.quant > 1) next.quant = next.beats > 0 ? next.beats : 4;   // a bar is the cue's own length in beats, or four
+    if (textGraph.value && !parmed.value) {
+      const all = new Map(takes.value); all.set(n, next);
+      const o = cueOptions(next);
+      writeGraphText(all, `cue ${n}: now ${Object.keys(o).length ? Object.entries(o).map(([k, v]) => `${k} ${v}`).join(', ') : 'plays once, as recorded, at once'}`);
+      return;
+    }
     pushUndo();
     stopTakes();
     takes.value.set(n, next); noteTake(n);
@@ -905,7 +1098,12 @@
     if (!e.altKey || e.ctrlKey || e.metaKey || e.repeat) return;
     const m = /^Digit(\d)$/.exec(e.code || '');
     if (!m) return;
-    const n = (+m[1] || 10) + (e.shiftKey ? 10 : 0);
+    const n = +m[1] + (e.shiftKey ? 10 : 0);   // Option+0..9 are cues 0..9 (0 the pass), with Shift 10..19
+    if (n === 0 && parmed.value && !takes.value.has(0)) {
+      e.preventDefault(); e.stopPropagation();
+      say(recs.has(0) ? 'no cue 0 yet: the pass is still recording, 0 keeps it' : 'no cue 0: `top` starts a pass, 0 keeps it', 5000);
+      return;
+    }
     if (parmed.value && takes.value.has(n)) {
       e.preventDefault(); e.stopPropagation();
       fireTake(n);
@@ -915,17 +1113,23 @@
     e.preventDefault();   // not a character for the editor
     if (!props.stage) stageChannel.postMessage({ type: 'cue', n });
   }
-  const cueClass = n => ({ armed: armed.value === n, filled: takes.value.has(n), theirs: textCues.value.has(n) && !takes.value.has(n), rec: recording.value && armed.value === n, going: going.value.get(n) === 'playing', waiting: going.value.get(n) === 'waiting' });
+  const cueClass = n => ({ armed: armed.value === n, filled: takes.value.has(n), theirs: textCues.value.has(n) && !takes.value.has(n), rec: recCues.value.has(n), going: going.value.get(n) === 'playing', waiting: going.value.get(n) === 'waiting' });
   // A click with the other finger (right-click) on a cue's button runs it and leaves the arming alone; so does a double-click, which arms it on the way: a take plays, the sketch's own cue goes the way its key does
   function runCue (n, evt) {
-    if (recording.value || (evt && evt.shiftKey)) return;
+    if (n === null || (n && recs.has(n)) || (evt && evt.shiftKey)) return;
     if (takes.value.has(n)) { fireTake(n); return; }
-    if (textCues.value.has(n)) document.dispatchEvent(new KeyboardEvent('keydown', { code: `Digit${n % 10}`, key: String(n % 10), altKey: true, bubbles: true, cancelable: true }));
+    if (n === 0) { say(recs.has(0) ? 'no cue 0 yet: the pass is still recording, 0 keeps it' : 'no cue 0: `top` starts a pass, 0 keeps it', 5000); return; }
+    if (n && textCues.value.has(n)) document.dispatchEvent(new KeyboardEvent('keydown', { code: `Digit${n % 10}`, key: String(n % 10), altKey: true, shiftKey: n >= 10, bubbles: true, cancelable: true }));
   }
+  const passTitle = computed(() => {
+    const t = takes.value.get(0); const on = recCues.value.has(0);
+    if (t) return `Cue 0, the pass: ${t.dur.toFixed(1)} s on ${t.parts.map(p => p.key).join(', ')}. Option+0 or a right-click plays it, like any cue. ${on ? 'A pass is being recorded: click keeps it' + (recs.get(0) && recs.get(0).dub ? ', added to this one' : ', in this one\'s place') : 'Click shows it in the graph'}. top: the sketch from the start with it playing. Shift-click clears it`;
+    return on ? 'Cue 0, the pass: every knob is being recorded from the sketch\'s start, without being asked. Click keeps it as cue 0, to trim in the graph and write into the sketch; it then plays on request (Option+0), like any cue. Never clicked, leaving parm writes only where the knobs stand (with keep on, the pass too) and puts the other of the two one undo back' : 'Cue 0, the pass: none running. top starts the sketch again, and a pass with it';
+  });
   const cueTitle = (n) => {
     const t = takes.value.get(n);
-    if (t) return `cue ${n}: ${t.dur.toFixed(1)} s on ${t.parts.map(p => p.key).join(', ')}. Option+${n % 10} or a right-click plays it; click arms it (g then adds to it); Shift-click clears it`;
-    if (textCues.value.has(n)) return `cue ${n}: the sketch's own. Option+${n % 10} or a right-click runs it`;
+    if (t) return `cue ${n}: ${t.dur.toFixed(1)} s on ${t.parts.map(p => p.key).join(', ')}. Option+${n} or a right-click plays it; click arms it (g then adds to it); Shift-click clears it`;
+    if (textCues.value.has(n)) return `cue ${n}: the sketch's own. Option+${n} or a right-click runs it`;
     return `cue ${n}: empty. Click arms it; g records`;
   };
   let touchUnlisten = null; let songUnlisten = null; let cueUnlisten = null;
@@ -997,8 +1201,16 @@
     set: (c, v) => { handOn(c); setKnob(c, v, true); },
     describe: (c) => describeControls([c]).trim(),
     gesture: toggleGesture,
-    gestureState: (c) => { if (recorder && recorder.moved(c.key)) return 'rec'; const G = gestures(); return G ? G.state(c.slot) : null; },
+    gestureState: (c) => { if ([...recs.values()].some(r => r.n !== 0 && r.recorder.moved(c.key))) return 'rec'; const G = gestures(); return G ? G.state(c.slot) : null; },
     shown: (c) => { const G = gestures(); return G ? G.value(c.slot) : undefined; },
+    // the takes block is not in the text while parmed: a line in its place says what the knobs hold
+    takes: () => {
+      const ns = [...takes.value.keys()].sort((a, b) => a - b);
+      if (!ns.length) return recs.has(0) && recs.get(0).recorder.any() ? 'the pass is recording (0 keeps it)' : '';
+      const series = [...takes.value.values()].reduce((sum, t) => sum + t.parts.length, 0);
+      return `${ns.length === 1 ? 'cue' : 'cues'} ${ns.join(', ')} \u00b7 ${series} series`;
+    },
+    openTakes: () => { graphOpen.value = true; if (!takes.value.has(shownCue.value)) shownCue.value = [...takes.value.keys()].sort((a, b) => a - b)[0] || 0; else drawGraph(); },
     labels: props.parmLabels,
   } : null));
 
@@ -1018,6 +1230,7 @@
     toStageGesture({ clear: true });
     lastTouched = null; gestNote.value = '';
     endTake(false); stopTakes();
+    if (knobWait) { clearInterval(knobWait); knobWait = null; }
     takes.value = new Map(); textCues.value = new Set();
     unbaked.value = new Set(); clearUndo();
     closeGraph();
@@ -1028,8 +1241,24 @@
   // Live (the InAct panel's record of what came up) kept the parmed code for this session: it gets
   // the sketch the session came to in its place, so going back to it there is going back to a
   // sketch, with its takes in it and the cues fired under it (InActorState.rewriteLive)
-  function liveResult (code, text) {
-    if (inActState && inActState.rewriteLive) inActState.rewriteLive(code, text);
+  // Live is what was on screen, so it has the knobs as they were played whether or not anyone
+  // kept the pass: when the session ends with a pass that was not kept by hand (lastPass), live
+  // gets the sketch with it as cue 0 and a press of cue 0 as the sketch comes up, so going back
+  // to it there, or taking it into the show, plays what happened. The presses of this session's
+  // other takes go from that entry: what they did to the knobs is in the pass already, and
+  // pressed again they would take the knobs from it.
+  // The stage has a live of its own, in its own window: when the parmed code went there too, it is told the same.
+  function liveResult (code, text, mine = [], toStage = false) {
+    const pass = lastPass;
+    const live = pass ? (pass.kept ? text : pass.text) : text;
+    if (toStage && !props.stage) stageChannel.postMessage({ type: 'live-rewrite', from: code, to: live, pass: !!pass, drop: mine });
+    const inActState = liveState();
+    if (!inActState || !inActState.rewriteLive) return;
+    // (a moment after it comes up: the cue is there once the sketch has run)
+    const n = inActState.rewriteLive(code, live, pass ? (ent) => {
+      ent.cues = [{ n: 0, at: 0.05 }, ...(ent.cues || []).filter(c => c.n !== 0 && !mine.includes(c.n))];
+    } : undefined);
+    if (pass) takeLog(n ? `live has the pass (${pass.dur.toFixed(1)} s) as cue 0, pressed as the sketch comes up (${n} ${n === 1 ? 'entry' : 'entries'})` : 'live had no entry for this parm session: the pass is only in the editor\'s undo');
   }
   // A knob that is not where the sketch's text has it
   const knobMoved = (c) => {
@@ -1045,8 +1274,38 @@
     const G = gestures();
     const { source, controls, orphans } = parmed.value;
     if (G) for (const c of controls) if (G.state(c.slot) === 'rec') G.stop(c.slot);   // a capture still running: what it has is the loop
+    // A pass nobody kept is not written, and not lost either: the sketch with it as cue 0 is made
+    // here too (lastPass), and whoever puts the baked text into the editor puts that one undo back.
+    // With `keep` on (recording a performance: what is played is wanted) it is the other way
+    // round: the pass is written, and the sketch without it is the one an undo back.
+    lastPass = null;
+    const loose = recs.has(0) && !recs.get(0).dub && recs.get(0).recorder.any();
+    let withPass = null; let dur = 0;
+    if (loose) {
+      const was = takes.value.get(0); const flags = new Set(unbaked.value);
+      endTake(true, 0);
+      const t = takes.value.get(0);
+      if (t && t !== was) {
+        withPass = buildBaked(); dur = t.dur;
+        if (was) takes.value.set(0, was); else takes.value.delete(0);   // the cue 0 that was there, if any, is what the other text has
+        unbaked.value = flags;
+      }
+    }
     endTake(true);
-    if (!unbaked.value.size && !controls.some(knobMoved)) return null;
+    const plain = !unbaked.value.size && !controls.some(knobMoved) ? null : buildBaked();
+    if (withPass === null) return plain;
+    if (prefs.keepPass) { lastPass = { text: plain, dur, kept: true }; return withPass; }
+    if (plain === null) return null;
+    lastPass = { text: withPass, dur, kept: false };
+    return plain;
+  }
+  // { text, dur, kept }: the last bake the other way, one undo back in the editor. kept false: the
+  // text has the pass that was not kept, as cue 0; kept true: the pass was written and the text is
+  // the sketch without it (null: nothing else was done, so that is the sketch before parm)
+  let lastPass = null;
+  function buildBaked () {
+    const G = gestures();
+    const { source, controls, orphans } = parmed.value;
     const valueText = (c) => { const v = knobValue(c); return v === undefined ? undefined : formatValue(v, c.curve); };
     // a knob with takes becomes a param the cues play into (takes.js); a take wins over a gesture on the same knob
     const byKey = new Map(controls.map(c => [c.key, c]));
@@ -1071,18 +1330,24 @@
     const pm = parmed.value;
     if (!pm) return;
     const what = [...unbaked.value];
+    const mine = [...takes.value.keys()];
     const baked = bakedText();
     const text = baked ?? pm.original;
-    if (baked === null) liveResult(pm.code, text);
     const toStage = props.autoStage || pm.toStage;
+    if (baked === null) liveResult(pm.code, text, [], toStage);
     const shown = nextSketch.value;
     nextSketch.value = text;
     releaseParm(text);
     if (baked === null) return;
-    liveResult(pm.code, text);
+    liveResult(pm.code, text, mine, toStage);
     takeLog(`left parm, baked${what.length ? ': ' + what.join(', ') : ' the knobs'} (undo in the editor takes it back)`);
-    noteBaked(toStage, pm.original, text);
-    if (shown === pm.source || shown === pm.code) commitToEditor(pm.original, text); else commitToEditor(text);
+    // the pass, when it was not kept: one undo back, between the sketch before parm and the baked one
+    const pass = lastPass;
+    const steps = pass && pass.text !== null && pass.text !== text && pass.text !== pm.original ? [pass.text, text] : [text];
+    noteBaked(toStage, pm.original, ...steps);
+    if (shown === pm.source || shown === pm.code) commitToEditor(pm.original, ...steps); else commitToEditor(...steps);
+    if (pass && pass.kept) { takeLog(`the pass (${pass.dur.toFixed(1)} s) is written as cue 0 (keep is on); the sketch without it is one undo back`); say(`the pass (${pass.dur.toFixed(1)} s) is in the sketch as cue 0. Cmd-Z in the editor gives the sketch without it`, 10000); }
+    else if (pass) { takeLog(`the pass (${pass.dur.toFixed(1)} s) was not kept: it is one undo back in the editor, as cue 0`); say(`the pass (${pass.dur.toFixed(1)} s) was not kept. Cmd-Z in the editor brings it back as cue 0`, 10000); }
   }
   // Another sketch takes the monitor while one is parmed (random, InAct, a run of edited text, a
   // re-parm): the parm ends, and what was done in it is not lost: the baked sketch is put into the
@@ -1091,13 +1356,16 @@
     const what = [...unbaked.value];
     const pm = parmed.value;
     const toStage = props.autoStage || pm.toStage;
+    const mine = [...takes.value.keys()];
     const baked = bakedText();
     dropParm();
-    liveResult(pm.code, baked ?? pm.original);
+    liveResult(pm.code, baked ?? pm.original, mine, toStage);
     if (baked === null) return;
-    noteBaked(toStage, baked);
-    takeLog(`parm ended by another sketch, baked${what.length ? ': ' + what.join(', ') : ' the knobs'} (one undo back in the editor)`);
-    commitToEditor(baked, nextSketch.value);
+    const pass = lastPass && lastPass.text !== null && lastPass.text !== baked ? lastPass : null;
+    const steps = pass ? [pass.text, baked] : [baked];
+    noteBaked(toStage, ...steps);
+    takeLog(`parm ended by another sketch, baked${what.length ? ': ' + what.join(', ') : ' the knobs'} (one undo back in the editor${pass ? (pass.kept ? `, with the pass, ${pass.dur.toFixed(1)} s, as cue 0; the sketch without it one more back` : `; the pass, ${pass.dur.toFixed(1)} s, not kept, one more back as cue 0`) : ''})`);
+    commitToEditor(...steps, nextSketch.value);
   }
 
   function toggleFilm (evt) {
@@ -1202,7 +1470,7 @@
         </v-tooltip>
         <v-tooltip location="bottom" max-width="300" :text="parmTip">
           <template #activator="{ props: tooltipProps }">
-            <IMdiKnob v-bind="tooltipProps" @click="parm" />
+            <IMdiKnob v-bind="tooltipProps" :class="{ 'parm-latched': latched }" @click="parm" @pointerdown="parmDown" @pointerup="parmUp" @pointerleave="parmOff" />
           </template>
         </v-tooltip>
         <!-- On the stage (live) the monitor is the stage, so Send has no meaning. The recorder stays: the stage
@@ -1214,7 +1482,7 @@
         </v-tooltip>
         <v-tooltip location="bottom" text="Record/Play Controls">
           <template #activator="{ props: tooltipProps }">
-            <IFa6SolidFilm v-bind="tooltipProps" @click="toggleFilm" />
+            <IFa6SolidClapperboard v-bind="tooltipProps" @click="toggleFilm" />
           </template>
         </v-tooltip>
       </v-row>
@@ -1234,23 +1502,23 @@
   <!-- the bar is anchored to this zone, so the graph can sit right under it (top) or at the foot of the window (bottom) -->
   <div class="parm-zone">
   <Teleport :disabled="!graphRoot" :to="graphRoot || 'body'">
-    <div v-if="parmed && graphOpen" class="take-graph" :class="graphRoot ? 'detached' : graphAt">
+    <div v-if="(parmed || textGraph) && graphOpen" class="take-graph" :class="graphRoot ? 'detached' : graphAt">
       <div class="take-graph-head">
-        {{ shownCue && takes.has(shownCue) ? `cue ${shownCue}` : 'no take yet: g records one' }}
+        <template v-if="textGraph && !parmed"><button v-for="n in cueList" :key="n" :class="{ on: n === shownCue }" :title="`Cue ${n} of this sketch, from its text`" @click="shownCue = n">{{ n }}</button> </template>{{ takes.has(shownCue) ? (shownCue ? `cue ${shownCue}` : 'cue 0, the pass') : 'no take yet: g records one, 0 keeps the pass' }}
         <button v-if="!graphRoot" :title="graphAt === 'top' ? 'Move the graph to the bottom' : 'Move the graph up under the bar'" @click="flipGraph">{{ graphAt === 'top' ? 'to bottom' : 'to top' }}</button>
         <button :title="graphRoot ? 'Back into the editor' : 'The graph in a window of its own'" @click="detachGraph">{{ graphRoot ? 'attach' : 'detach' }}</button>
         <span v-if="shownTake" class="take-graph-set">
           <button :class="{ on: shownTake.loop }" :disabled="recording" :title="`Cue ${shownCue} goes round until it is pressed again (every knob together, over the take's whole length)`" @click="setCue({ loop: !shownTake.loop })">loop</button>
           <label :title="`Stretch cue ${shownCue} to a number of beats; it then follows bpm. As recorded it is ${beatsNow()} beats at the tempo now`">fit <select :value="shownTake.beats || 0" :disabled="recording" @change="setCue({ beats: +$event.target.value })"><option :value="0">free</option><option v-for="b in BEATS" :key="b" :value="b">{{ b }}</option></select></label>
           <label :title="`When cue ${shownCue} starts after it is pressed: at once, on the next beat, on the next bar (a multiple of its own length in beats; four when it is free), or song: by itself when the song starts (a MIDI Start from whatever sends clock), stopping with it`">start <select :value="launchOf(shownTake)" :disabled="recording" @change="setLaunch($event.target.value)"><option value="now">now</option><option value="beat">beat</option><option value="bar">bar</option><option value="song">song</option></select></label>
-          <button :class="{ on: learning === shownCue || noteName(shownTake) }" :disabled="recording" :title="noteName(shownTake) ? `Cue ${shownCue} is fired by ${noteName(shownTake)} (channel:note). Click to let the note go` : `Bind cue ${shownCue} to a MIDI note: click, then play the note (any port, any channel). It can be one already in the song. Without one, channel 16 note ${35 + shownCue} fires it`" @click="learnNote">{{ learning === shownCue ? 'play it…' : noteName(shownTake) || 'note' }}</button>
+          <button v-if="shownCue && parmed" :class="{ on: learning === shownCue || noteName(shownTake) }" :disabled="recording" :title="noteName(shownTake) ? `Cue ${shownCue} is fired by ${noteName(shownTake)} (channel:note). Click to let the note go` : `Bind cue ${shownCue} to a MIDI note: click, then play the note (any port, any channel). It can be one already in the song. Without one, channel 16 note ${35 + shownCue} fires it`" @click="learnNote">{{ learning === shownCue ? 'play it…' : noteName(shownTake) || 'note' }}</button>
         </span>
         <span class="take-graph-edit">
           <button :class="{ on: graphTool === 'draw' }" title="The brush: a drag in a strip draws the curve, replacing what was under the stroke. Off: a drag selects, and Option+drag draws" @click="toggleBrush">draw</button>
           <button :disabled="!graphSel" :title="graphSel && graphSel.ids ? 'Flatten the selected stretch of this knob: its value holds across it, the other knobs stay in step (Delete)' : 'Cut the selected time out of every knob: what follows moves up (Delete)'" @click="graphDelete">{{ graphSel && graphSel.ids ? 'flatten' : 'cut out' }}</button>
           <button :disabled="!graphSel" title="Keep only the selected stretch of time, in every knob" @click="graphCrop">crop</button>
-          <button :disabled="!undoN || recording" title="Undo the last change to the takes" @click="undoTakes">undo</button>
-          <button :disabled="!redoN || recording" title="Redo" @click="redoTakes">redo</button>
+          <button v-if="parmed" :disabled="!undoN || recording" title="Undo the last change to the takes" @click="undoTakes">undo</button>
+          <button v-if="parmed" :disabled="!redoN || recording" title="Redo" @click="redoTakes">redo</button>
           <span class="take-graph-hint">drag: select (ruler = every knob) · Option+drag: draw · drag a point: move it · drag up or down in a selection: raise or lower it · drag a strip's bar: slide it · drag the take's ends: trim</span>
         </span>
       </div>
@@ -1273,13 +1541,16 @@
     <span v-if="parmed" class="parm-actions">
       <span v-if="gestNote" class="parm-note">{{ gestNote }}</span>
       <span class="cue-strip">
+        <button class="cue" :class="{ filled: takes.has(0), pass: recCues.has(0), going: going.get(0) === 'playing', waiting: going.get(0) === 'waiting' }" :title="passTitle" @click="passButton($event)" @contextmenu.prevent="runCue(0)" @dblclick="runCue(0, $event)">0</button>
+        <button class="cue keep" :class="{ on: prefs.keepPass }" :title="prefs.keepPass ? 'Keep is on: leaving parm writes the pass into the sketch as cue 0 without being asked, for recording a performance where what is played is wanted. The sketch without it is one undo back. Click: off' : 'Keep: leaving parm writes the pass into the sketch as cue 0 without being asked, for recording a performance (it plays only when asked: Option+0). Off, a pass is written only when 0 was clicked, and one not kept is one undo back'" @click="prefs.keepPass = !prefs.keepPass">keep</button>
         <button class="cue" :class="{ armed: armed === 0 }" title="Cycle: g on a cell (or after turning a knob) records that one knob for a set number of beats; it then repeats on the beat grid and bakes as a plain Hydra array, which stock Hydra plays" @click="arm(0)">cycle</button>
-        <button v-for="n in CUES" :key="n" class="cue" :class="cueClass(n)" :title="cueTitle(n)" @click="arm(n, $event)" @contextmenu.prevent="runCue(n)" @dblclick="runCue(n, $event)">{{ n % 10 }}</button>
+        <button v-for="n in CUES" :key="n" class="cue" :class="cueClass(n)" :title="cueTitle(n)" @click="arm(n, $event)" @contextmenu.prevent="runCue(n)" @dblclick="runCue(n, $event)">{{ n }}</button>
       </span>
       <span class="cue-acts">
-        <button :class="{ rec: recording }" :title="recording ? 'End the recording (g)' : armed === 0 ? 'Record the knob last touched as a cycle (g)' : `Record a take to cue ${armed} (g): turn knobs, then stop`" @click="recButton">{{ recording ? 'stop' : 'rec' }}</button>
-        <button :disabled="!targetCue || recording" :title="targetCue ? `Play cue ${targetCue} (Option+${targetCue % 10})` : 'No take to play yet'" @click="runCue(targetCue)">{{ targetTake && targetTake.loop && going.has(targetCue) ? 'stop' : 'run' }}{{ targetCue ? ' ' + targetCue % 10 : '' }}</button>
-        <button :disabled="!targetCue || recording" :title="targetCue ? `Clear cue ${targetCue}; undo brings it back` : 'No take to clear'" @click="clearCue">clear{{ targetCue ? ' ' + targetCue % 10 : '' }}</button>
+        <button :class="{ rec: recArmed }" :title="recArmed ? `End the recording of cue ${armed} (g)` : armed === 0 ? 'Record the knob last touched as a cycle (g)' : `Record a take to cue ${armed} (g): turn knobs, then stop${recording ? '. What is recording now goes on beside it' : ''}`" @click="recButton">{{ recArmed ? 'stop' : 'rec' }}</button>
+        <button title="From the top: the sketch starts again at time 0 with cue 0 (the pass, as it now is) playing, and a new pass records over it. A new pass kept without it takes cue 0's place" @click="fromTop">top</button>
+        <button :disabled="targetCue === null || (targetCue !== 0 && recCues.has(targetCue))" :title="targetCue !== null ? `Play cue ${targetCue} (${cueKeyName(targetCue)})` : 'No take to play yet'" @click="runCue(targetCue)">{{ targetTake && targetTake.loop && going.has(targetCue) ? 'stop' : 'run' }}{{ targetCue !== null ? ' ' + targetCue : '' }}</button>
+        <button :disabled="targetCue === null || (targetCue !== 0 && recCues.has(targetCue))" :title="targetCue !== null ? `Clear cue ${targetCue}; undo brings it back` : 'No take to clear'" @click="clearCue">clear{{ targetCue !== null ? ' ' + targetCue : '' }}</button>
         <button :disabled="!undoN || recording" title="Undo the last change to the takes" @click="undoTakes">undo</button>
         <button :disabled="!redoN || recording" title="Redo" @click="redoTakes">redo</button>
       </span>
@@ -1289,6 +1560,12 @@
       </template>
       <button :class="{ on: graphOpen }" title="The cue editor: the take of the last cue recorded, fired or clicked as a graph over time, with how it plays (loop, fit, start, note)" @click="toggleGraph">graph</button>
       <button :title="unbaked.size ? `Leave parm and write into the sketch: ${unbakedText}, and the knobs where they stand. Cmd-Z in the editor takes it back` : 'Leave parm: knobs that were moved are written into the sketch (Cmd-Z in the editor takes that back); with nothing changed the sketch stays as written'" @click="leaveParm">done</button>
+    </span>
+    <!-- what leaving parm has to say (a pass not kept, and where it went) -->
+    <!-- not parmed: what leaving parm has to say, and the graph of the takes the sketch's text has -->
+    <span v-else-if="(gestNote || hasTakesBlock || textGraph) && !edited" class="parm-actions">
+      <span v-if="gestNote" class="parm-note">{{ gestNote }}</span>
+      <button v-if="hasTakesBlock || textGraph" :class="{ on: textGraph && graphOpen }" title="The graph of this sketch's takes, from its text, with no parm: trim, crop, cut, draw, and how each cue plays. An edit is written into the sketch (Cmd-Z in the editor takes it back) and the sketch runs again. Recording needs parm" @click="toggleTextGraph">graph</button>
     </span>
     <span v-else-if="edited" class="parm-actions">
       <span class="parm-note">Baked gestures were edited by hand.</span>
@@ -1309,6 +1586,8 @@
 .ev-bar { display: flex; flex-wrap: wrap; align-items: center; }
 .ev-bar > .v-container { width: auto; max-width: 100%; margin: 0; flex: 0 1 auto; }
 .ev-bar > .v-container + .v-container { padding-left: 0; margin-left: 18px; }   /* the film icon is wider than its box: clear of the open icon */
+/* parm held down by a long press (the Auto parm setting): the knob icon stays lit */
+.parm-latched { color: #fc6; filter: drop-shadow(0 0 3px #fc6); }
 .parm-actions { position: absolute; top: 2px; right: 6px; z-index: 6; font: 12px monospace; }   /* above the live editor (5), or CodeMirror takes the clicks */
 .parm-actions label { background: #333; color: #ddd; padding: 0 4px; margin-left: 4px; }
 .parm-actions select { font: inherit; color: #ddd; background: #333; border: 1px solid #666; }
@@ -1348,6 +1627,8 @@
 .parm-actions .cue-strip button.cue.theirs { color: #6cf; border-style: dashed; }
 .parm-actions .cue-strip button.cue.armed { box-shadow: 0 0 0 2px #fc6; color: #fff; }
 .parm-actions .cue-strip button.cue.filled.armed { color: #111; box-shadow: 0 0 0 2px #f93; }   /* a take is there: g adds to it */
+.parm-actions .cue-strip button.cue.keep.on { color: #111; background: #fc6; border-color: #fc6; }
+.parm-actions .cue-strip button.cue.pass { box-shadow: inset 0 -3px 0 #f33; }       /* the pass is running (cue 0, not kept yet or being added to) */
 .parm-actions .cue-strip button.cue.rec { background: #f33; border-color: #f33; color: #fff; animation: cue-rec 0.8s steps(2) infinite; }
 @keyframes cue-rec { 50% { opacity: 0.45; } }
 /* On the stage: the icon row on a dark strip at the top left, the live editor filling the rest of the picture */
