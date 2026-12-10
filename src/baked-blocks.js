@@ -45,6 +45,17 @@ export function findBlocks (text) {
   return blocks;
 }
 
+/**
+ * A sketch as a small frame shows it: each block (takes, gestures) as the one line its fold shows,
+ * so the first lines seen are the sketch's own and the line says there is cue data.
+ */
+export function foldedText (text) {
+  text = String(text || '');
+  let out = text;
+  for (const b of findBlocks(text).reverse()) out = `${out.slice(0, b.from)}\n\u25b8 ${b.summary}${out.slice(b.to)}`;
+  return out;
+}
+
 /** Is this line (its text) the head of a block? The kind, or null. */
 export function headKind (line) {
   const def = KINDS.find(k => k.head.test(String(line).replace(/\r$/, '')));

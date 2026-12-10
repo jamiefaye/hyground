@@ -5,6 +5,7 @@ import { createFilmstrip } from 'strips';
 import { readPasted, writeInAct } from 'hydra-synth/extensions/inact/inact-format.js';
 import { titleOf } from '../live-log.js';
 import { crunchRun } from '../crunch.js';
+import { foldedText } from '../baked-blocks.js';
 
   const props = defineProps({
   	script: String,
@@ -40,6 +41,15 @@ function openStateMenu(state, e) {
 // The strip works out an edit and reports it; the list is the player's (state.setList) and the
 // undo is here. Scenes are cut, copied and pasted as InAct text, so the clipboard pastes into a
 // text editor and out of one. Everything done is logged as `inact:`.
+// what a frame shows of a sketch: its own first lines, the takes block as the one line its fold is
+const framed = new Map();
+function frameText (scene) {
+	const s = scene.sketch || '';
+	if (s.indexOf('//===') < 0) return s;
+	let t = framed.get(s);
+	if (t === undefined) { if (framed.size > 500) framed.clear(); t = foldedText(s); framed.set(s, t); }
+	return t;
+}
 const stripOpen = ref(false);
 const stripEl = ref(null);
 const stripMode = ref(localStorage.getItem('hyg.inact.strip') === 'time' ? 'time' : 'scene');
@@ -245,6 +255,7 @@ async function toggleStrip () {
 		mode: stripMode.value,
 		defaultDur: state.durOf({}),
 		toText: writeInAct,
+		text: frameText,
 		fromText: readPasted,
 		emptyText: 'an empty show: click here and paste sketches (InAct text, plain sketches, Hydra links), or open a file',
 		onEdit: stripEdit,

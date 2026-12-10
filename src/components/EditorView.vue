@@ -626,6 +626,28 @@
     if (timeline) { timeline.destroy(); timeline = null; }
     graphSel.value = null;
   }
+  // The same for the graph with no parm: the cue is the sketch's own, played by the Hydra it runs
+  // in, so the place is read from that Hydra's players, on its time.
+  function runTextPlayhead (n, h) {
+    if (!timeline || shownCue.value !== n || !h || !h.playLib) return;
+    const w = timeline.window; const lib = h.playLib;
+    if (headRaf) { w.cancelAnimationFrame(headRaf); headRaf = 0; }
+    let idle = 0;
+    const step = () => {
+      headRaf = 0;
+      if (!timeline || !textGraph.value || shownCue.value !== n) { if (timeline) timeline.setPlayhead(null); return; }
+      const take = takes.value.get(n); const c = lib.cues.get(n); const p = c && c.live.find(q => !q.done);
+      let t = null;
+      if (p) {
+        idle = 0;
+        t = p.phrase && p.phrase.beats ? p.pos : ((h.synth && h.synth.time) || 0) - p.start;
+        if (p.phrase && p.how && p.how.span && !p.how.count) t %= p.phrase.span;
+      } else if (!(c && c.due !== null) && ++idle > 6) { timeline.setPlayhead(null); return; }   // (waiting for its beat: no head yet)
+      timeline.setPlayhead(take && t !== null && t >= 0 && t <= take.dur + 0.05 ? t : null);
+      headRaf = w.requestAnimationFrame(step);
+    };
+    step();
+  }
   function showCue (n) {
     if (!takes.value.has(n)) return;
     const same = shownCue.value === n;
@@ -1424,7 +1446,10 @@
   function hearCues (h) {
     if (!h || !h.playLib || !h.playLib.onCue || cueHeard.has(h)) return;
     cueHeard.add(h);
-    h.playLib.onCue((n) => { if (inActState && inActState.cueDone) inActState.cueDone(n); });
+    h.playLib.onCue((n, how) => {
+      if (inActState && inActState.cueDone) inActState.cueDone(n);   // (a stop by a press is a press too)
+      if (how !== 'stop' && textGraph.value && !parmed.value && takes.value.has(n)) { showCue(n); nextTick(() => nextTick(() => runTextPlayhead(n, h))); }
+    });
   }
 
   function evalDone (hydraRenderer, text, timeB4) {
