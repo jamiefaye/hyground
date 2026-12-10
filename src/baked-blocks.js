@@ -47,7 +47,7 @@ export function findBlocks (text) {
 
 /**
  * The lines a small frame shows of a sketch: its first comment that is the author's (not an InAct
- * header or cue line, not a block's head, not the gallery's licence line), a line saying what cue data it has, then its first
+ * header or cue line, not a block's head), a line saying what cue data it has, then its first
  * lines of code. The blocks' own contents are not shown.
  */
 export function frameLines (text, n = 8) {
@@ -59,7 +59,7 @@ export function frameLines (text, n = 8) {
   for (const raw of rest.split('\n')) {
     const ln = raw.trim();
     if (!ln) continue;
-    if (ln.startsWith('//')) { if (note === null && !/^\/\/\s*(\+|@|===|licensed\b)/i.test(ln) && ln.replace(/^\/+\s*/, '')) note = ln; continue; }
+    if (ln.startsWith('//')) { if (note === null && !/^\/\/\s*(\+|@|===)/.test(ln) && ln.replace(/^\/+\s*/, '')) note = ln; continue; }
     if (/^parm\.begin\(/.test(ln)) continue;
     if (code.length < n) code.push(ln);
   }
