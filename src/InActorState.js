@@ -45,7 +45,9 @@ class InActorState {
       timeStamp: Date.now(),
       sketch:    code,
     }
-    let hydra;
+    // an edit of a sketch that was up, made away from the keys (the graph): its presses come along
+    const carry = this.carried; this.carried = null
+    if (carry && (code === carry.to || code.endsWith(carry.to)) && carry.cues.length) snapshot.cues = carry.cues.map(c => ({ ...c }))
     this.recordA.push(snapshot)
     this.statusObj.hasrecord = true;
     this.liveChanged()
@@ -394,6 +396,23 @@ class InActorState {
   // times and the cues pressed under them stay. So live shows a parm session as its result.
   // `each(entry)`, when given, is called for every entry rewritten (the host may have something to
   // say about its cues: a pass that came with the session is cue 0, pressed as the sketch comes up).
+  // The next sketch to come up, if it is `to`, is `from` edited: it gets the cue presses live has
+  // for `from` (those of the cues in `keep`, which the edit still has), at their times. Live is
+  // never edited, so the edit is a new entry; without this it would sit still when taken into a show.
+  carryCues (from, to, keep)
+  {
+    this.carried = null
+    if (!from || typeof to !== 'string' || from === to) return 0
+    for (let i = this.recordA.length - 1; i >= 0; i--) {
+      const ent = this.recordA[i]
+      if (ent.sketch !== from && !ent.sketch.endsWith(from)) continue
+      const cues = (ent.cues || []).filter(c => !keep || keep.includes(c.n))
+      this.carried = { to, cues }
+      return cues.length
+    }
+    return 0
+  }
+
   rewriteLive (from, to, each)
   {
     if (!from || typeof to !== 'string' || from === to) return 0

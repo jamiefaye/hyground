@@ -225,3 +225,16 @@ test('live shows a parm session as the sketch it came to, with the cues pressed 
   st.dispose();
   mock.timers.reset();
 });
+
+test('live: an edited sketch takes the presses of the one it was', () => {
+  const st = new InActorState(() => {}, {});
+  st.pushSketch('a'); st.recordA[0].cues = [{ n: 0, at: 0.05 }, { n: 3, at: 2 }];
+  assert.equal(st.carryCues('a', 'b', [0]), 1);                      // cue 3 is not in the edit
+  st.pushSketch('b');
+  assert.deepEqual(st.recordA[1].cues, [{ n: 0, at: 0.05 }]);
+  assert.deepEqual(st.recordA[0].cues.length, 2);                    // live is not edited
+  st.pushSketch('b'); assert.equal(st.recordA[2].cues, undefined);   // once only
+  st.carryCues('a', 'b'); st.pushSketch('c'); st.pushSketch('b');    // something else came up first: nothing carried
+  assert.equal(st.recordA[4].cues, undefined);
+  assert.equal(st.carryCues('nope', 'b'), 0);
+});

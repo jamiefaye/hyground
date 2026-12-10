@@ -370,6 +370,12 @@
         ent.cues = [{ n: 0, at: 0.05 }, ...(ent.cues || []).filter((c: any) => c.n !== 0 && !drop.includes(c.n))];
       } : undefined);
       console.log(`inact: a parm session ended in an editor: ${n} live ${n === 1 ? 'entry' : 'entries'} here now ${d.pass ? 'hold the sketch with its pass as cue 0' : 'hold the sketch it came to'}`);
+    } else if (type === 'live-carry') {
+      // a sketch that is up here was edited in an editor's graph: the edit comes next, and the
+      // presses this stage's live has for the sketch as it was go with it (EditorView writeGraphText)
+      const d = event.data;
+      const n = stagePlayer.state.carryCues(d.from, d.to, Array.isArray(d.keep) ? d.keep : undefined);
+      if (n) console.log(`inact: ${n} cue ${n === 1 ? 'press goes' : 'presses go'} with the sketch edited in an editor's graph`);
     }
   };
 

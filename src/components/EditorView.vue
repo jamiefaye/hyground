@@ -682,6 +682,12 @@
     if (text === null) { say('the takes block no longer reads: nothing written', 6000); drawGraph(); return; }
     takes.value = readTakes(text) || new Map();
     if (text !== nextSketch.value) {
+      // live gets the edit as a new entry: the presses it has for the sketch as it was go with it
+      const from = nextSketch.value; const keep = [...takes.value.keys()];
+      if (props.autoStage && !props.stage) stageChannel.postMessage({ type: 'live-carry', from, to: text, keep });
+      const live = liveState();
+      const carried = live && live.carryCues ? live.carryCues(from, text, keep) : 0;
+      if (carried) takeLog(`live: ${carried} cue ${carried === 1 ? 'press goes' : 'presses go'} with the edited sketch`);
       nextSketch.value = text;
       commitToEditor(text);
       setLocalSketch(text);
