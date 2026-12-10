@@ -618,6 +618,9 @@
       timeline.setRuler(shown && shown.beats > 0 && shown.dur > 0 ? beatsRuler({ beat: shown.dur / shown.beats }) : secondsRuler());
       timeline.setTracks(graphTracks(), { fit: fresh || drawnCue !== shownCue.value });
       drawnCue = shownCue.value;
+      // a cue already going when the graph comes up has its head
+      if (textGraph.value && !parmed.value) runTextPlayhead();
+      else if (parmed.value && !headRaf && takePlay.state(shownCue.value) === 'playing') runPlayhead(shownCue.value);
     });
   }
   function closeGraph () {
@@ -627,22 +630,23 @@
     graphSel.value = null;
   }
   // The same for the graph with no parm: the cue is the sketch's own, played by the Hydra it runs
-  // in, so the place is read from that Hydra's players, on its time.
-  function runTextPlayhead (n, h) {
-    if (!timeline || shownCue.value !== n || !h || !h.playLib) return;
-    const w = timeline.window; const lib = h.playLib;
-    if (headRaf) { w.cancelAnimationFrame(headRaf); headRaf = 0; }
-    let idle = 0;
+  // in, so the place is read from that Hydra's players, on its time. Not started by a press: it
+  // looks every frame while the graph is open on the text, so a cue a show pressed, or one that
+  // was already going when the graph opened, has its head too.
+  function runTextPlayhead () {
+    if (!timeline || headRaf) return;
+    const w = timeline.window;
     const step = () => {
       headRaf = 0;
-      if (!timeline || !textGraph.value || shownCue.value !== n) { if (timeline) timeline.setPlayhead(null); return; }
-      const take = takes.value.get(n); const c = lib.cues.get(n); const p = c && c.live.find(q => !q.done);
+      if (!timeline) return;
+      if (!textGraph.value || parmed.value) { timeline.setPlayhead(null); return; }
+      const n = shownCue.value; const h = renderer(); const lib = h && h.playLib;
+      const take = takes.value.get(n); const c = lib && lib.cues.get(n); const p = c && c.live && c.live.find(q => !q.done);
       let t = null;
       if (p) {
-        idle = 0;
         t = p.phrase && p.phrase.beats ? p.pos : ((h.synth && h.synth.time) || 0) - p.start;
         if (p.phrase && p.how && p.how.span && !p.how.count) t %= p.phrase.span;
-      } else if (!(c && c.due !== null) && ++idle > 6) { timeline.setPlayhead(null); return; }   // (waiting for its beat: no head yet)
+      }
       timeline.setPlayhead(take && t !== null && t >= 0 && t <= take.dur + 0.05 ? t : null);
       headRaf = w.requestAnimationFrame(step);
     };
@@ -1448,7 +1452,7 @@
     cueHeard.add(h);
     h.playLib.onCue((n, how) => {
       if (inActState && inActState.cueDone) inActState.cueDone(n);   // (a stop by a press is a press too)
-      if (how !== 'stop' && textGraph.value && !parmed.value && takes.value.has(n)) { showCue(n); nextTick(() => nextTick(() => runTextPlayhead(n, h))); }
+      if (how !== 'stop' && textGraph.value && !parmed.value && takes.value.has(n)) showCue(n);   // (its head: runTextPlayhead)
     });
   }
 
