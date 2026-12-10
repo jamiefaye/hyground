@@ -46,14 +46,25 @@ export function findBlocks (text) {
 }
 
 /**
- * A sketch as a small frame shows it: each block (takes, gestures) as the one line its fold shows,
- * so the first lines seen are the sketch's own and the line says there is cue data.
+ * The lines a small frame shows of a sketch: its first comment that is the author's (not an InAct
+ * header or cue line, not a block's head, not the gallery's licence line), a line saying what cue data it has, then its first
+ * lines of code. The blocks' own contents are not shown.
  */
-export function foldedText (text) {
+export function frameLines (text, n = 8) {
   text = String(text || '');
-  let out = text;
-  for (const b of findBlocks(text).reverse()) out = `${out.slice(0, b.from)}\n\u25b8 ${b.summary}${out.slice(b.to)}`;
-  return out;
+  const blocks = findBlocks(text);
+  let rest = text;
+  for (const b of [...blocks].reverse()) rest = rest.slice(0, b.from) + rest.slice(b.to);
+  let note = null; const code = [];
+  for (const raw of rest.split('\n')) {
+    const ln = raw.trim();
+    if (!ln) continue;
+    if (ln.startsWith('//')) { if (note === null && !/^\/\/\s*(\+|@|===|licensed\b)/i.test(ln) && ln.replace(/^\/+\s*/, '')) note = ln; continue; }
+    if (/^parm\.begin\(/.test(ln)) continue;
+    if (code.length < n) code.push(ln);
+  }
+  const hint = blocks.length ? [`\u25b8 ${blocks.map(b => b.summary.replace(/ \u00b7 \d+ series$/, '')).join(', ')}`] : [];
+  return [...(note === null ? [] : [note]), ...hint, ...code].join('\n');
 }
 
 /** Is this line (its text) the head of a block? The kind, or null. */
