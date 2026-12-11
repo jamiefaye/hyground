@@ -748,7 +748,7 @@
   let graphPortal = null;
   async function detachGraph () {
     if (graphPortal && !graphPortal.closed) { graphPortal.close(); return; }
-    const p = await portal('hyg-cue-graph', { role: 'panel', title: 'Cue graph', width: 1000, height: 240, boxStyle: 'position: fixed; left: 8px; right: 8px; bottom: 8px; z-index: 1500; background: #1c1c1c; border: 1px solid #555; box-sizing: border-box;' });
+    const p = await portal('hyg-cue-graph', { role: 'panel', title: 'Cue graph', width: 1000, height: 240, minInnerHeight: 110, boxStyle: 'position: fixed; left: 8px; right: 8px; bottom: 8px; z-index: 1500; background: #1c1c1c; border: 1px solid #555; box-sizing: border-box;' });
     if (!p) return;
     graphPortal = p;
     // A window of its own never scrolls: a scrollbar that comes and goes as the window is dragged

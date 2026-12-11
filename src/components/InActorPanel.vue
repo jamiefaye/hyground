@@ -298,7 +298,7 @@ const stripRoot = ref(null);
 let stripPortal = null;
 async function detachStrip () {
 	if (stripPortal && !stripPortal.closed) { stripPortal.close(); return; }
-	const p = await portal(`hyg-film-strip${props.source ? '-' + props.source : ''}`, { role: 'panel', title: `Film strip${props.source ? ': ' + props.source : ''}`, width: 1200, height: 240, boxStyle: 'position: fixed; left: 8px; right: 8px; bottom: 8px; z-index: 1500; background: #1c1c1c; border: 1px solid #555; box-sizing: border-box;' });
+	const p = await portal(`hyg-film-strip${props.source ? '-' + props.source : ''}`, { role: 'panel', title: `Film strip${props.source ? ': ' + props.source : ''}`, width: 1200, height: 240, minInnerHeight: 150, boxStyle: 'position: fixed; left: 8px; right: 8px; bottom: 8px; z-index: 1500; background: #1c1c1c; border: 1px solid #555; box-sizing: border-box;' });
 	if (!p) return;
 	stripPortal = p;
 	if (!p.boxed) {   // a window of its own never scrolls (see the cue graph)
