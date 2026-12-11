@@ -720,19 +720,25 @@
       takeLog(`${label} (written into the sketch; Cmd-Z in the editor takes it back)`);
       say(`${label} (Cmd-Z in the editor takes it back)`);
     }
-    if (!takes.value.size) { closeTextGraph(); return; }
-    if (!takes.value.has(shownCue.value)) shownCue.value = cueList.value[0];
+    if (!takes.value.size && !graphPortal) { closeTextGraph(); return; }
+    if (takes.value.size && !takes.value.has(shownCue.value)) shownCue.value = cueList.value[0];
     drawGraph();
   }
-  // the text changed under the graph (typing, an undo, another sketch): the graph follows it, or closes
-  watch(nextSketch, (text) => {
+  // the text changed under the graph (typing, an undo, another sketch): the graph follows it. With
+  // no cues there it closes, unless it is in a window of its own: that stays, blank, for the next
+  // sketch that has some (a window that came and went with every sketch would be no window at all)
+  function followText (text) {
     if (!textGraph.value || parmed.value) return;
     const read = readTakes(text || '');
-    if (!read || !read.size) { closeTextGraph(); return; }
+    if (!read || !read.size) {
+      if (graphPortal) { takes.value = new Map(); drawGraph(); } else closeTextGraph();
+      return;
+    }
     takes.value = read;
     if (!read.has(shownCue.value)) shownCue.value = [...read.keys()].sort((a, b) => a - b)[0];
     drawGraph();
-  });
+  }
+  watch(nextSketch, followText);
   // where the graph sits: right under the bar, or at the foot of the window; remembered
   const graphAt = ref(localStorage.getItem('hyg.graphAt') === 'bottom' ? 'bottom' : 'top');
   // Detached: the graph in a window of its own (hyv's portal: a popup, or a box over the page when
@@ -752,7 +758,7 @@
       p.document.documentElement.style.overflow = 'hidden';
       Object.assign(p.document.body.style, { overflow: 'hidden', margin: '0' });
     }
-    p.onClose(() => { graphPortal = null; closeGraph(); graphRoot.value = null; drawGraph(); });
+    p.onClose(() => { graphPortal = null; closeGraph(); graphRoot.value = null; drawGraph(); followText(nextSketch.value); });   // (back in the page, a graph with no cues to show closes)
     closeGraph();
     graphRoot.value = p.root;
     drawGraph();
@@ -1266,7 +1272,8 @@
     takes.value = new Map(); textCues.value = new Set();
     unbaked.value = new Set(); clearUndo();
     closeGraph();
-    if (graphPortal) graphPortal.close();
+    // a graph in a window of its own outlives the parm: it goes on showing the sketch's text
+    if (graphPortal && graphOpen.value) { textGraph.value = true; nextTick(() => followText(nextSketch.value)); } else if (graphPortal) graphPortal.close();
     parmed.value = null;
     if (parmUnlisten) { parmUnlisten(); parmUnlisten = null; }
   }
@@ -1539,7 +1546,7 @@
   <Teleport :disabled="!graphRoot" :to="graphRoot || 'body'">
     <div v-if="(parmed || textGraph) && graphOpen" class="take-graph" :class="graphRoot ? 'detached' : graphAt">
       <div class="take-graph-head">
-        <template v-if="textGraph && !parmed"><button v-for="n in cueList" :key="n" :class="{ on: n === shownCue }" :title="`Cue ${n} of this sketch, from its text`" @click="shownCue = n">{{ n }}</button> </template>{{ takes.has(shownCue) ? (shownCue ? `cue ${shownCue}` : 'cue 0, the pass') : 'no take yet: g records one, 0 keeps the pass' }}
+        <template v-if="textGraph && !parmed"><button v-for="n in cueList" :key="n" :class="{ on: n === shownCue }" :title="`Cue ${n} of this sketch, from its text`" @click="shownCue = n">{{ n }}</button> </template>{{ takes.has(shownCue) ? (shownCue ? `cue ${shownCue}` : 'cue 0, the pass') : (parmed ? 'no take yet: g records one, 0 keeps the pass' : 'no cues in this sketch') }}
         <button v-if="!graphRoot" :title="graphAt === 'top' ? 'Move the graph to the bottom' : 'Move the graph up under the bar'" @click="flipGraph">{{ graphAt === 'top' ? 'to bottom' : 'to top' }}</button>
         <button :title="graphRoot ? 'Back into the editor' : 'The graph in a window of its own'" @click="detachGraph">{{ graphRoot ? 'attach' : 'detach' }}</button>
         <span v-if="shownTake" class="take-graph-set">
