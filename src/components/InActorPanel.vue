@@ -5,6 +5,7 @@ import { createFilmstrip } from 'strips';
 import { readPasted, writeInAct } from 'hydra-synth/extensions/inact/inact-format.js';
 import { titleOf } from '../live-log.js';
 import { crunchRun } from '../crunch.js';
+import { portal } from 'hydra-synth/src/lib/windows.js';
 import { frameLines } from '../baked-blocks.js';
 
   const props = defineProps({
@@ -247,7 +248,31 @@ function closeStrip () {
 }
 async function toggleStrip () {
 	stripOpen.value = !stripOpen.value;
-	if (!stripOpen.value) { closeStrip(); return; }
+	if (!stripOpen.value) { closeStrip(); if (stripPortal) stripPortal.close(); return; }
+	await makeStrip();
+}
+// Detached: the strip in a window of its own (hyv's portal, as the cue graph has: a popup placed and
+// remembered by screen set, or a box over the page when popups are blocked; keys come back to this
+// page). It stays up there when the panel's row is hidden (the stage in fullscreen). The strip is
+// made again on each move, since it draws on the frames of the window it is in.
+const stripRoot = ref(null);
+let stripPortal = null;
+async function detachStrip () {
+	if (stripPortal && !stripPortal.closed) { stripPortal.close(); return; }
+	const p = await portal(`hyg-film-strip${props.source ? '-' + props.source : ''}`, { role: 'panel', title: `Film strip${props.source ? ': ' + props.source : ''}`, width: 1200, height: 240, boxStyle: 'position: fixed; left: 8px; right: 8px; bottom: 8px; z-index: 1500; background: #1c1c1c; border: 1px solid #555; box-sizing: border-box;' });
+	if (!p) return;
+	stripPortal = p;
+	if (!p.boxed) {   // a window of its own never scrolls (see the cue graph)
+		p.document.documentElement.style.overflow = 'hidden';
+		Object.assign(p.document.body.style, { overflow: 'hidden', margin: '0' });
+	}
+	p.onClose(async () => { stripPortal = null; closeStrip(); stripRoot.value = null; if (stripOpen.value) await makeStrip(); });
+	closeStrip();
+	stripRoot.value = p.root;
+	console.log(`inact: the film strip is in ${p.boxed ? 'a box over the page (the popup was blocked)' : 'a window of its own'}`);
+	await makeStrip();
+}
+async function makeStrip () {
 	await nextTick();
 	if (!stripEl.value || strip) return;
 	strip = createFilmstrip(stripEl.value, {
@@ -269,7 +294,7 @@ function setStripMode (m) {
 	if (strip) strip.setMode(m);
 }
 // A player of this panel's own goes with it, stopped. One handed in plays on: it is its maker's.
-onBeforeUnmount(() => { closeStrip(); unwatch(); if (own) player.dispose(); else liveLog.flush(); });
+onBeforeUnmount(() => { closeStrip(); if (stripPortal) stripPortal.close(); unwatch(); if (own) player.dispose(); else liveLog.flush(); });
 
 
 </script>
@@ -400,8 +425,10 @@ onBeforeUnmount(() => { closeStrip(); unwatch(); if (own) player.dispose(); else
 &nbsp;{{info.playerIndex}}&nbsp;{{info.countdown}}<span v-if="info.holding" title="Someone is adjusting: holding this sketch">&nbsp;hold</span> {{info.filename}}
 </template>
 </v-row>
-<div v-if="stripOpen && !hidden" class="inact-strip">
+<Teleport :disabled="!stripRoot" :to="stripRoot || 'body'">
+<div v-if="stripOpen && (!hidden || stripRoot)" class="inact-strip" :class="{ detached: !!stripRoot }">
 	<div class="inact-strip-head">
+		<button :title="stripRoot ? 'Back to the foot of the window' : 'The film strip in a window of its own'" @click="detachStrip">{{ stripRoot ? 'attach' : 'detach' }}</button>
 		<span class="inact-strip-side">
 			<button :class="{ on: side === 'show' }" title="The show: the document. It plays, it is edited here, and it changes only when you mean it to" @click="setSide('show')">show</button>
 			<button :class="{ on: side === 'live' }" title="Live: what was on screen, kept without being asked, this session and the ones before. To look at and take from, never changed" @click="setSide('live')">live</button>
@@ -445,6 +472,7 @@ onBeforeUnmount(() => { closeStrip(); unwatch(); if (own) player.dispose(); else
 	</div>
 	<div ref="stripEl" />
 </div>
+</Teleport>
 </v-container>
 </template>
 
@@ -453,6 +481,7 @@ onBeforeUnmount(() => { closeStrip(); unwatch(); if (own) player.dispose(); else
 .inact-strip { position: fixed; left: 0; right: 0; bottom: 0; z-index: 1400; background: #1c1c1c; border-top: 1px solid #555; text-align: left; }
 /* the header wraps onto more rows in a narrow window: it was one clipped row, and save and the rest
    of the file buttons at its end could not be reached. Only the note gives way (it is cut short) */
+.inact-strip.detached { position: static; border-top: 0; }
 .inact-strip-head { font: 12px monospace; color: #ddd; background: #333; padding: 2px 8px; display: flex; flex-wrap: wrap; align-items: center; row-gap: 3px; }
 .inact-strip-head > * { flex: none; white-space: nowrap; }
 .inact-strip-head button { font: inherit; background: #333; color: #aaa; border: 1px solid #666; padding: 0 6px; margin-right: 6px; }
