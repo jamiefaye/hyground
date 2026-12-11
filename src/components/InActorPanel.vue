@@ -6,6 +6,9 @@ import { readPasted, writeInAct } from 'hydra-synth/extensions/inact/inact-forma
 import { titleOf } from '../live-log.js';
 import { crunchRun } from '../crunch.js';
 import { portal } from 'hydra-synth/src/lib/windows.js';
+import { assets } from 'hydra-synth/src/lib/assets.js';
+import { gatherAssets } from 'hydra-synth/src/lib/asset-pack.js';
+import { exportZip, importZip, isZipFile } from '../asset-drop.js';
 import { frameLines } from '../baked-blocks.js';
 
   const props = defineProps({
@@ -246,6 +249,42 @@ function closeStrip () {
 	try { strip.window.cancelAnimationFrame(stripFrame); } catch (err) { /* its window has gone */ }
 	strip.destroy(); strip = null;
 }
+// ---- a show with the files it loads (hyv's asset-pack.js) ----
+// `save with assets` writes a zip of the show and what its sketches load: what the local store has,
+// and what can be fetched from where the sketches say, which is kept locally from then on. What
+// cannot be had is named. The sketches are not changed (the store answers for their URLs), and the
+// show's own file stays what it was: the zip is a copy to take elsewhere.
+async function saveWithAssets (e) {
+	const text = state.playerToText();
+	const say = (t) => { stripNote.value = t; console.log('inact:', t); };
+	let got = null;
+	const name = `${(info.filename || 'show').replace(/\.[^.]*$/, '')}.zip`;
+	const done = await exportZip((e && e.view) || window, () => {}, {
+		name,
+		prepare: async () => { say('gathering what the show loads…'); got = await gatherAssets(assets, text); return { keys: got.keys, show: text }; },
+	});
+	if (!done) { if (got) say('the zip could not be written'); return; }
+	const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+	say(`${done.name}: the show with ${n(done.files, 'asset', 'assets')}${got.fetched.length ? ` (${got.fetched.length} fetched, and local from now on)` : ''}${got.missing.length ? `; not to be had: ${got.missing.join(', ')}` : ''}`);
+}
+// `open` takes an InAct file or such a zip: its assets go into the store and its show is the show
+// (with no file of its own: the first save asks where)
+async function openShow (e) {
+	const win = (e && e.view) || window;
+	if (!win.showOpenFilePicker) return state.openFile(e);
+	let fh;
+	try { fh = (await win.showOpenFilePicker())[0]; } catch (err) { if (err.name !== 'AbortError') console.error('inact: could not open the file picker', err); return; }
+	return openShowFile(await fh.getFile(), fh);
+}
+async function openShowFile (file, fh = null) {
+	if (!isZipFile(file)) { state.loadPlayer(await file.text(), { handle: fh, name: file.name }); return; }
+	let line = '';
+	const r = await importZip(file, (t) => { line = t; });
+	if (r && r.show) state.loadPlayer(r.show, { handle: null, name: file.name.replace(/\.zip$/i, '') });
+	stripNote.value = r && r.show ? line.replace(/; it has a show.*$/, '') : `${line || file.name}${r ? '; no show in it' : ''}`;
+	console.log('inact:', stripNote.value);
+}
+if (typeof window !== 'undefined') window.hygShow = { saveWithAssets, openShowFile };   // the panel last made, for the console and for tests
 async function toggleStrip () {
 	stripOpen.value = !stripOpen.value;
 	if (!stripOpen.value) { closeStrip(); if (stripPortal) stripPortal.close(); return; }
@@ -462,9 +501,10 @@ onBeforeUnmount(() => { closeStrip(); if (stripPortal) stripPortal.close(); unwa
 		<button :disabled="!info.canRedo" @click="stripUndo(true)">redo</button>
 		<span class="inact-strip-file">
 			<button title="An empty show (undo brings this one back)" @click="state.newShow()">new</button>
-			<button title="Open an InAct file as the show (undo brings this one back)" @click="(e) => state.openFile(e)">open</button>
+			<button title="Open an InAct file as the show, or a zip of a show with its assets (undo brings this one back)" @click="openShow">open</button>
 			<button :disabled="!info.hasplay" title="Save the show to its file; a show with no file asks for one" @click="(e) => state.save(e)">save</button>
 			<button :disabled="!info.hasplay" title="Save the show to another file, which becomes its file" @click="(e) => state.savePlayer(e)">save as</button>
+			<button :disabled="!info.hasplay" title="A zip of the show and the pictures, video and models its sketches load, to take to another machine. What is not stored locally is fetched where it can be. The show's own file stays as it is" @click="saveWithAssets">save with assets</button>
 			<span :title="info.dirty ? 'changed since it was saved' : ''">{{ info.filename || (info.hasplay ? 'untitled' : '') }}{{ info.dirty ? ' •' : '' }}</span>
 		</span>
 		<span class="inact-strip-note">{{ stripNote || 'double-click: go there · drag: move · Shift-click: more · cut, copy, paste work as text' }}</span>

@@ -25,11 +25,12 @@ export const sizeText = n => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n >= 1e3
 const isZip = f => !!f && (/\.zip$/i.test(f.name || '') || /zip/.test(f.type || ''));
 
 /** A zip of assets (a library, a pack, a folder of pictures zipped) taken into the store. */
+export const isZipFile = f => isZip(f);
 export async function importZip (file, say = () => {}) {
   try {
     const r = await importAssets(assets, file);
     assets.persist();
-    say(`${file.name}: ${importLine(r)}`, r.failed.length > 0);
+    say(`${file.name}: ${importLine(r)}${r.show ? '; it has a show in it (the film strip\'s open loads it)' : ''}`, r.failed.length > 0);
     return r;
   } catch (e) {
     say(`${file.name}: not a zip this reads (${e && e.message})`, true);
@@ -41,25 +42,28 @@ export async function importZip (file, say = () => {}) {
  * The library (or the assets named) written to a zip the user chooses: straight to disk where the
  * browser has a save dialog, so a library with video in it is never held in memory; else a download.
  */
-export async function exportZip (win, say = () => {}, { keys = null, show = null, name = 'hydra-assets.zip' } = {}) {
+export async function exportZip (win, say = () => {}, { keys = null, show = null, name = 'hydra-assets.zip', prepare = null } = {}) {
   let handle = null;
   if (win.showSaveFilePicker) {
     try { handle = await win.showSaveFilePicker({ suggestedName: name, types: [{ description: 'Zip of assets', accept: { 'application/zip': ['.zip'] } }] }); } catch (e) { if (e && e.name === 'AbortError') return null; }
   }
   try {
+    // (what goes in may take a while to work out, a show's assets being fetched: the dialog came
+    // first, while the click still counted)
+    if (prepare) { const p = await prepare(); if (p) { keys = p.keys; show = p.show; } }
     if (handle) {
       const w = await handle.createWritable();
       const done = await exportAssets(assets, { write: chunk => w.write(chunk) }, { keys, show });
       await w.close();
       say(`${done.files} ${done.files === 1 ? 'file' : 'files'} written to ${handle.name} (${sizeText(done.bytes)})`);
-      return done;
+      return { ...done, name: handle.name };
     }
     const sink = memorySink();
     const done = await exportAssets(assets, sink, { keys, show });
     const url = URL.createObjectURL(sink.blob()); const a = win.document.createElement('a');
     a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 60000);
     say(`${done.files} ${done.files === 1 ? 'file' : 'files'} in ${name} (${sizeText(done.bytes)}), downloaded`);
-    return done;
+    return { ...done, name };
   } catch (e) {
     say(`the zip could not be written: ${e && e.message}`, true);
     return null;
