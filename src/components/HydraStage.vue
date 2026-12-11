@@ -66,11 +66,16 @@
   function runLive (text: string, info: object = {}) {
     updater(text, info || {}, null, 'live');
   }
+  // Hidden is not gone: once it has been opened the live editor stays made and is only not shown,
+  // so what belongs to it goes on while the code is out of the way: a film strip or cue graph in a
+  // window of its own, a parm and its knobs, the cue keys. (It was unmade, and took those with it.)
+  const liveMade = ref(false);
   function showLive (on = !panelParams.live) {
+    if (on) liveMade.value = true;
     panelParams.live = on;
   }
   // whether by key or by the Live box: opening loads what is playing and takes the caret
-  watch(() => panelParams.live, on => { if (on) { liveText.value = fxSketch.value; livePushed = liveNow = fxSketch.value; nextTick(() => liveEditor.value?.focus()); } });
+  watch(() => panelParams.live, on => { if (on) liveMade.value = true; if (on) { liveText.value = fxSketch.value; livePushed = liveNow = fxSketch.value; nextTick(() => liveEditor.value?.focus()); } });
   // It follows unless someone has typed in it: the caret being there is not enough to hold it back
   // (opening it puts the caret there, and a sketch sent from the editor's window should still show).
   let livePushed = ''; let liveNow = '';
@@ -696,7 +701,8 @@
         :width="widthRef"
       />
       <EditorView
-        v-if="panelParams.live"
+        v-if="liveMade || panelParams.live"
+        v-show="panelParams.live"
         ref="liveEditor"
         :index="0"
         :auto-parm="appStore.prefs.autoParm"
