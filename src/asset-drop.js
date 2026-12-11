@@ -1,7 +1,10 @@
 // Files dropped anywhere on the page go into the local asset store (hyv's src/lib/assets.js), each
 // under its own file name, which is what a sketch then loads it by: s0.initImage('cat.jpg').
-// Only pictures, video and models are taken; a text file dropped on the editor is the editor's.
+// Only pictures, video, models and zips of them are taken (a zip: a library or a pack, asset-pack.js);
+// a text file dropped on the editor is the editor's.
 import { assets } from 'hydra-synth/src/lib/assets.js';
+import { exportAssets, importAssets, importLine } from 'hydra-synth/src/lib/asset-pack.js';
+import { memorySink } from 'hydra-synth/src/lib/zip.js';
 
 const MODEL = /\.(glb|gltf|obj|mtl|bin)$/i;
 /** Is this file one a sketch loads (and not text for the editor)? */
@@ -19,8 +22,53 @@ export function loadLine (meta) {
 
 export const sizeText = n => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n >= 1e3 ? `${Math.round(n / 1e3)} kB` : `${n} B`);
 
-/** Store these files and say so. Returns what was stored. */
+const isZip = f => !!f && (/\.zip$/i.test(f.name || '') || /zip/.test(f.type || ''));
+
+/** A zip of assets (a library, a pack, a folder of pictures zipped) taken into the store. */
+export async function importZip (file, say = () => {}) {
+  try {
+    const r = await importAssets(assets, file);
+    assets.persist();
+    say(`${file.name}: ${importLine(r)}`, r.failed.length > 0);
+    return r;
+  } catch (e) {
+    say(`${file.name}: not a zip this reads (${e && e.message})`, true);
+    return null;
+  }
+}
+
+/**
+ * The library (or the assets named) written to a zip the user chooses: straight to disk where the
+ * browser has a save dialog, so a library with video in it is never held in memory; else a download.
+ */
+export async function exportZip (win, say = () => {}, { keys = null, show = null, name = 'hydra-assets.zip' } = {}) {
+  let handle = null;
+  if (win.showSaveFilePicker) {
+    try { handle = await win.showSaveFilePicker({ suggestedName: name, types: [{ description: 'Zip of assets', accept: { 'application/zip': ['.zip'] } }] }); } catch (e) { if (e && e.name === 'AbortError') return null; }
+  }
+  try {
+    if (handle) {
+      const w = await handle.createWritable();
+      const done = await exportAssets(assets, { write: chunk => w.write(chunk) }, { keys, show });
+      await w.close();
+      say(`${done.files} ${done.files === 1 ? 'file' : 'files'} written to ${handle.name} (${sizeText(done.bytes)})`);
+      return done;
+    }
+    const sink = memorySink();
+    const done = await exportAssets(assets, sink, { keys, show });
+    const url = URL.createObjectURL(sink.blob()); const a = win.document.createElement('a');
+    a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 60000);
+    say(`${done.files} ${done.files === 1 ? 'file' : 'files'} in ${name} (${sizeText(done.bytes)}), downloaded`);
+    return done;
+  } catch (e) {
+    say(`the zip could not be written: ${e && e.message}`, true);
+    return null;
+  }
+}
+
+/** Store these files and say so (a zip among them is taken in as a pack). Returns what was stored. */
 export async function storeFiles (files, say = () => {}) {
+  for (const z of [...(files || [])].filter(isZip)) await importZip(z, say);
   const take = [...(files || [])].filter(isAsset);
   if (!take.length) return [];
   const stored = await assets.addFiles(take);
@@ -38,12 +86,12 @@ export function installAssetDrop (win, say) {
     if (!has(e)) return;
     // (the files' names are not known until the drop: any asset type among the items is enough)
     const items = [...(e.dataTransfer.items || [])];
-    if (items.length && !items.some(i => i.kind === 'file' && (!i.type || /^(image|video|model)\//.test(i.type) || i.type === 'application/octet-stream'))) return;
+    if (items.length && !items.some(i => i.kind === 'file' && (!i.type || /^(image|video|model)\//.test(i.type) || /zip|octet-stream/.test(i.type)))) return;
     e.preventDefault(); e.dataTransfer.dropEffect = 'copy';
   };
   const drop = (e) => {
     if (!has(e)) return;
-    const files = [...e.dataTransfer.files].filter(isAsset);
+    const files = [...e.dataTransfer.files].filter(f => isAsset(f) || isZip(f));
     if (!files.length) return;
     e.preventDefault(); e.stopPropagation();
     storeFiles(files, say);

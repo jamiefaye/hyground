@@ -14,7 +14,7 @@
   // The local asset store (hyv's src/lib/assets.js): the files sketches load, kept in this browser
   import { onBeforeUnmount, onMounted, ref } from 'vue';
   import { assets } from 'hydra-synth/src/lib/assets.js';
-  import { loadLine, sizeText, storeFiles } from '../asset-drop.js';
+  import { exportZip, loadLine, sizeText, storeFiles } from '../asset-drop.js';
   const files = ref([]);
   const note = ref('');
   const picker = ref(null);
@@ -50,10 +50,11 @@
     </div>
     <div v-if="!files.length" class="asset-none">none yet: drop files on the page</div>
     <div class="asset-foot">
-      <button class="settings-button" title="Choose pictures, video or models to keep" @click="picker && picker.click()">Add files</button>
+      <button class="settings-button" title="Choose pictures, video or models to keep, or a zip of them (a library exported on another machine, a pack someone made)" @click="picker && picker.click()">Add files</button>
+      <button class="settings-button" :disabled="!files.length" title="Every file here in one zip, to take to another machine: Add files there, or drop the zip on the page" @click="(e) => exportZip(e.view || window, (t) => { note = t; })">Export</button>
       <span v-if="files.length" class="asset-size">{{ sizeText(files.reduce((n, m) => n + m.size, 0)) }} in all</span>
     </div>
-    <input ref="picker" type="file" multiple accept="image/*,video/*,.glb,.gltf,.obj,.mtl,.bin" style="display: none" @change="pick">
+    <input ref="picker" type="file" multiple accept="image/*,video/*,.glb,.gltf,.obj,.mtl,.bin,.zip" style="display: none" @change="pick">
     <div v-if="note" class="asset-none">{{ note }}</div>
     <h4>Generator</h4>
     <label title="The shuffle makes a sketch with the generator instead of loading a random example (Alt-click does either way)"><input v-model="prefs.generate" type="checkbox"> Generate</label>
