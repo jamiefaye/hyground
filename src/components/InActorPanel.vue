@@ -474,6 +474,8 @@ onBeforeUnmount(() => { closeStrip(); if (stripPortal) stripPortal.close(); unwa
 		</span>
 		<button :class="{ on: stripMode === 'scene' }" title="Every frame the same width: easy to find and move a scene, however short" @click="setStripMode('scene')">by scene</button>
 		<button :class="{ on: stripMode === 'time' }" title="A frame as wide as its scene is long: the pacing, and a scene's right edge can be dragged" @click="setStripMode('time')">by time</button>
+		<button title="Zoom out (also Cmd or Ctrl with the wheel, or a pinch, about the pointer)" @click="strip && strip.zoom(1 / 1.5)">−</button>
+		<button title="Zoom in: wider frames (also Cmd or Ctrl with the wheel, or a pinch, about the pointer); the wheel alone scrolls" @click="strip && strip.zoom(1.5)">+</button>
 		<button title="The whole show in view" @click="strip && strip.zoomFit()">fit</button>
 		<template v-if="side === 'live'">
 		<select v-model="liveId" class="inact-strip-pick" title="The live session shown: this one as it grows, or an earlier one" @change="showLive(true)">
