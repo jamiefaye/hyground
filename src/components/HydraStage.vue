@@ -668,7 +668,8 @@
 
 <template>
   <div class="stage-wrapper">
-    <div v-if="props.show" class="stage-panel-wrapper">
+    <!-- hidden in fullscreen, not unmade: unmade, the InAct panel closed a film strip detached into its own window -->
+    <div v-show="props.show" class="stage-panel-wrapper">
       <StagePanel
         :is-fullscreen="isFullscreen"
         :open-documentation="openDocumentation"

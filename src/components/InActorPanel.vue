@@ -340,54 +340,56 @@ onBeforeUnmount(() => { closeStrip(); if (stripPortal) stripPortal.close(); unwa
 
 <template>
 <v-container fluid><v-row class='ga-1'>
+<!-- the bar's tooltips open below their button: to the side (the default) the label lay over the next buttons
+     and the scene counter, so stepping to a place by the fast forward button could not be read -->
 <template v-if="!hidden">
-	<v-tooltip text="Open an InAct file as the show">
+	<v-tooltip location="bottom" text="Open an InAct file as the show">
 		<template v-slot:activator="{ props: tooltipProps }">
 			<IFa6SolidFileImport v-bind="tooltipProps" @click="(e)=>state.doFileImport(e)" />
 		</template>
 	</v-tooltip>
-	<v-tooltip text="Film strip: the show as scenes in a row, to make, look over and edit">
+	<v-tooltip location="bottom" text="Film strip: the show as scenes in a row, to make, look over and edit">
 		<template v-slot:activator="{ props: tooltipProps }">
 			<IMdiFilmstrip v-bind="tooltipProps" :style="stripOpen ? 'color: #6cf' : ''" @click="toggleStrip" />
 		</template>
 	</v-tooltip>
 
 	<template v-if="info.hasplay">
-	<v-tooltip text="Fast Backward">
+	<v-tooltip location="bottom" text="Fast Backward">
 		<template v-slot:activator="{ props: tooltipProps }">
 			<IFa6SolidBackwardFast v-bind="tooltipProps" @click="(e)=>state.doFastBackward(e)" />
 		</template>
 	</v-tooltip>
-	<v-tooltip text="Step Backward">
+	<v-tooltip location="bottom" text="Step Backward">
 		<template v-slot:activator="{ props: tooltipProps }">
 			<IFa6SolidBackwardStep v-bind="tooltipProps" @click="(e)=>state.doStepBackward(e)" />
 		</template>
 	</v-tooltip>
 	<template v-if="info.playing">
-	<v-tooltip text="Pause">
+	<v-tooltip location="bottom" text="Pause">
 		<template v-slot:activator="{ props: tooltipProps }">
 			<IFa6RegularCirclePause v-bind="tooltipProps" @click="(e)=>{state.doPlay(e)}" />
 		</template>
 	</v-tooltip>
 	</template>
 	<template v-if="!info.playing">
-		<v-tooltip text="Play">
+		<v-tooltip location="bottom" text="Play">
 			<template v-slot:activator="{ props: tooltipProps }">
 				<IFa6SolidPlay v-bind="tooltipProps" @click="(e)=>{state.doPlay(e)}" />
 			</template>
 		</v-tooltip>
 	</template>
-	<v-tooltip text="Step Forward">
+	<v-tooltip location="bottom" text="Step Forward">
 		<template v-slot:activator="{ props: tooltipProps }">
 			<IFa6SolidForwardStep v-bind="tooltipProps" @click="(e)=>state.doStepForward(e)" />
 		</template>
 	</v-tooltip>
-	<v-tooltip text="Fast Forward">
+	<v-tooltip location="bottom" text="Fast Forward">
 		<template v-slot:activator="{ props: tooltipProps }">
 			<IFa6SolidForwardFast v-bind="tooltipProps" @click="(e)=>state.doFastForward(e)" />
 		</template>
 	</v-tooltip>
-	<v-tooltip text="Playback Settings">
+	<v-tooltip location="bottom" text="Playback Settings">
 		<template v-slot:activator="{ props: tooltipProps }">
 			<IFa6SolidGear v-bind="tooltipProps" @click="(e)=>openStateMenu(state, e)" />
 		</template>
