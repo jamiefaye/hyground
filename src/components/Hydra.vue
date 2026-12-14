@@ -50,6 +50,11 @@ onMounted(() => {
       if (h && typeof h.setResolution === 'function' && w > 0 && ht > 0) h.setResolution(w, ht);
     });
     //watch(()=> props.wgsl, ()=>render());
+    // The parent takes the loop over, or gives it back (the stage's Fx going on and off): one of the two ticks, never both
+    watch(() => props.externalLoop, ext => {
+      stopAnimationTimer();
+      if (!ext && h) frameTimerKey = setInterval(animationTick, frameTime);
+    });
 
 });
 

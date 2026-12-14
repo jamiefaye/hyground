@@ -643,6 +643,7 @@ class InActorState {
 
     const sketchInfo = {};
     sketchInfo.key = entry.key === true;
+    if (entry.fx) sketchInfo.fx = entry.fx;   // how it arrives (its //@ fx line): the stage's to act on
     sketchInfo.mark = entry.mark === true;
     sketchInfo.dur = entry.dur;
     this.updateText(entry.sketch, sketchInfo, e, what);

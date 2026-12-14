@@ -14,6 +14,7 @@ export const useAppStore = defineStore('app', {
       keepPass: false,      // leaving parm writes the pass (cue 0) though nobody kept it: for recording a performance (the `keep` beside 0 on the cue strip)
       parmLabels: true,     // a parmed constant's cell shows the knob's label (osc1) beside the value
       parmFaders: true,     // parm puts knobs on a controller's faders too (the XL3: faders first, then encoders); off, named constants alone
+      fxDefault: 'dissolve', // how a key scene with no transition of its own arrives on the stage with Fx on: 'dissolve' or 'cut'
       generate: false,      // the shuffle makes a sketch with the generator instead of loading an example (Alt does either way)
     },
     // The random sketch generator's settings (RandomHydra reads them live), one set for every editor;

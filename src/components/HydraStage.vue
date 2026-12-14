@@ -1,5 +1,5 @@
 <script setup lang="ts">
-  import { nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+  import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
   import Hydra from './Hydra.vue';
   import InActorPanel from './InActorPanel.vue';
   import StagePanel from './StagePanel.vue';
@@ -13,6 +13,7 @@
   import { portal } from 'hydra-synth/src/lib/windows.js';
   import { installParm, isParmed, touchParm } from '../Parm.js';
   import { createInActPlayer, newInfo } from '../inact-player.js';
+  import { createStageFx, transitionFor } from '../stage-fx.js';
   const props = defineProps({
     show: Boolean,
     // from the page: fullscreen and help, shown at the end of the stage's row now the app bar is gone
@@ -22,23 +23,23 @@
   });
 
   const appStore = useAppStore();
-  let hydraRenderer;
-  let fxHydra;
+  let hydraRenderer;   // the Hydra that owns the stage's canvas (with Fx on: the compositor)
   let fxCanvas;
 
-  // Shared device Hydras for FX sources (replaces BGSynth workers)
   const sharedDeviceRef = ref(null);
-  let sourceHydras: any[] = [null, null];
-  let sourceCanvases: OffscreenCanvas[] = [];
+  // Fx: the compositor over two scene Hydras (src/stage-fx.js), made when the Fx box is ticked on WebGPU.
+  // With it on, a sketch runs in a scene Hydra, never in the canvas's own: stageHydra() is where.
+  let fx: any = null;
+  const stageHydra = () => (fx ? fx.current() : hydraRenderer);
+  const allHydras = () => [...(fx ? fx.hydras() : []), hydraRenderer].filter(Boolean);
 
-  //  const fxSketch = ref("src(s2).out()");
+  // the sketch playing on the stage (what the live editor and the row show), whichever Hydra runs it
   const fxSketch = ref('');
 
   let fxsketchInfo = {};
 
   const frameTime = 16;
 
-  let fxLoaded = false;
   const fxActiveRef = ref(false);
   const widthRef = ref(100);
   const heightRef = ref(100);
@@ -50,7 +51,7 @@
   const panelParams = reactive({
     live: false,   // the live editor over the picture
     fx: false,
-    wgsl: false,
+    wgsl: true,    // WebGPU unless the machine has none (see startGpu); the box stays, for checking an issue on WebGL
     useCoreRenderer: false,  // Toggle between standalone createHydra and core + install()
     quad: false,
     morph: false,
@@ -147,7 +148,7 @@
   // Halt: end a running sequence (a sketch stepping through yields) where it is, picture kept.
   // Mod-. as in SuperCollider and Xcode; halt() in a sketch or the console does the same
   function haltStage () {
-    for (const h of [stageRenderer.value, ...sourceHydras]) if (h && typeof h.halt === 'function') h.halt();
+    for (const h of allHydras()) if (typeof h.halt === 'function') h.halt();
   }
   const stageKeys = (e: KeyboardEvent) => {
     if ((e.ctrlKey || e.metaKey) && e.key === '.') { e.preventDefault(); haltStage(); }
@@ -274,22 +275,6 @@
 
   const mouseData = { x: 0, y:0 };
 
-  // flipper = 0 means A goes to s2, B goes to s3
-  // flipper = 1 means A goes to s3, B goes to s2
-
-  let lastSketchIsDirect = false;
-  let flipper = 0;
-
-  // reverse the state of the flipper always as an integer
-  function flipIt () {
-    if (flipper) flipper = 0; else flipper = 1;
-  }
-
-  // returns inverse state of flipper.
-  function unflipped () {
-    return flipper ? 0 : 1;
-  }
-
   let t0; let t1;
 
   function setupResizeObserver() {
@@ -329,7 +314,7 @@
       resizeObserver.disconnect();
       resizeObserver = null;
     }
-    cleanupFX();
+    closeFx();
     stopSyphonLoop();
     syphonReadbackCanvas = null;
     syphonReadbackCtx = null;
@@ -364,7 +349,7 @@
       applyRate(Number(event.data.value) >= 0 ? Number(event.data.value) : 1);
     } else if (type === 'cue') {
       // Option+digit in the editor's window: the sketch playing here has that cue (hyv's play library)
-      const lib = hydraRenderer && (hydraRenderer as any).playLib;
+      const lib = stageHydra() && (stageHydra() as any).playLib;
       if (lib) lib.press(event.data.n, { immediate: !!event.data.immediate });
     } else if (type === 'live-rewrite') {
       // A parm session in an editor's window has ended, and its parmed code ran here: this stage's
@@ -407,7 +392,7 @@
       morphInterval = null;
     }
 
-    if (!fxActiveRef.value) {
+    if (!fx) {
       // Check if morph mode is enabled and we have a previous sketch
       if (panelParams.morph && lastSketch && lastSketch !== newV) {
         try {
@@ -443,184 +428,117 @@
         lastSketch = currentSketch;
         currentSketch = newV;
       }
-      lastSketchIsDirect = true;
     } else {
-      flipIt();
-      if (!sourceHydras[flipper]) {
-        console.log('Source Hydra not set up');
-        return;
+      // Fx: the compositor decides where the scene runs. A key scene arrives by its own transition
+      // (its //@ fx line, set in the film strip) or, with none, by the default in settings; one that
+      // is not key plays over what is running, in the Hydra on screen, and no transition is involved.
+      const timeB4 = performance.now();
+      try {
+        const h = await fx.scene(newV, sketchInfo || {}, sketchInfo && sketchInfo.key ? transitionFor(sketchInfo.fx, appStore.prefs.fxDefault === 'cut' ? 'cut' : 'dissolve') : null);
+        // the sketch playing here is one that ran: what the live editor shows, and what goes on when Fx is turned off
+        fxSketch.value = newV;
+        fxsketchInfo = sketchInfo;
+        lastSketch = currentSketch;
+        currentSketch = newV;
+        if (h) evalDone(h, newV, timeB4);
+      } catch (err) {
+        console.error('Hydra eval error:', err);
       }
-      if (sketchInfo.key || isParmed(newV)) await sourceHydras[flipper].eval('hush()');   // a parmed sketch leaves no ghosts on the knobs
-      await sourceHydras[flipper].eval(newV);
-
-      // If coming out of a "direct to fxSketch" activation, we don't want to do a blend-in since it would reference the wrong source.
-      // So just do a cut now and we can pick up using the FX stuff on the next transition.
-
-      if (lastSketchIsDirect) {
-        if (flipper) {
-          fxSketch.value = `src(s3).out()`;
-        } else {
-          fxSketch.value = `src(s2).out()`;
-        }
-        lastSketchIsDirect = false;
-        return;
-      }
-
-      if (flipper)
-        fxSketch.value = `let t0 = time;src(s2).blend(s3, ()=>{return Math.min((time-t0) * 2.0, 1.0) }).out()`;
-      else
-        fxSketch.value = `let t0 = time;src(s3).blend(s2, ()=>{return Math.min((time-t0) * 2.0, 1.0)}).out()`;
     }
   }
 
   // Hydras can be changed by the resize process, so we may need to fix stuff.
   async function reportHydra (newH, newCanvas) {
     hydraRenderer = newH;
-    stageRenderer.value = newH;
-    applyRate();
-    fxHydra = newH.synth;
     fxCanvas = newCanvas;
-    console.log('New Hydra instance reported.');
-    // Note: shared-device Hydras will be recreated if FX mode is active after resize
-  }
-
-
-  async function openFX () {
-    if (fxLoaded) return;
-
-    const useWGSL = panelParams.wgsl;
-
-    // Import the createHydra factory from the webgpu extension
-    const { createHydra, getSharedDevice } = await import("hydra-synth/extensions/vertex/webgpu");
-
-    // For WGSL mode, ensure we have the shared device
-    if (useWGSL && !sharedDeviceRef.value) {
-      sharedDeviceRef.value = await getSharedDevice();
-      keyctr.value++;  // Force Hydra recreation with shared device
-      // Wait a tick for the Hydra to recreate
-      await new Promise(resolve => setTimeout(resolve, 100));
-    }
-
-    // Create offscreen canvases for source Hydras
-    const sourceWidth = fxCanvas.width;
-    const sourceHeight = fxCanvas.height;
-    sourceCanvases = [
-      new OffscreenCanvas(sourceWidth, sourceHeight),
-      new OffscreenCanvas(sourceWidth, sourceHeight)
-    ];
-
-    // Create source Hydras using the factory (which auto-installs vertex extension)
-    const hydraOpts = {
-      useWGSL: useWGSL,
-      width: sourceWidth,
-      height: sourceHeight,
-      makeGlobal: true,  // Required for sandbox eval to work
-      autoLoop: false,
-      gpuDevice: useWGSL ? sharedDeviceRef.value : undefined,
-    };
-
-    sourceHydras[0] = await createHydra({
-      ...hydraOpts,
-      canvas: sourceCanvases[0],
-    });
-
-    sourceHydras[1] = await createHydra({
-      ...hydraOpts,
-      canvas: sourceCanvases[1],
-    });
-
+    if (!fx) stageRenderer.value = newH;
     applyRate();
-
-    // Set up texture sharing for FX compositing
-    if (useWGSL) {
-      // Set up zero-copy texture sharing via initFromOutput
-      fxHydra.s2.initFromOutput(sourceHydras[0].o[0]);
-      fxHydra.s3.initFromOutput(sourceHydras[1].o[0]);
-    } else {
-      // WebGL: use canvas-based texture sharing
-      fxHydra.s2.init({ src: sourceCanvases[0], dynamic: true });
-      fxHydra.s3.init({ src: sourceCanvases[1], dynamic: true });
-    }
-
-    // Start render loop for source Hydras
-    startSourceLoop();
-
-    fxLoaded = true;
-    fxActiveRef.value = true;
+    console.log('New Hydra instance reported.');
+    syncFx();   // a new canvas Hydra: the compositor is made again over it
   }
 
-  let sourceLoopId: number | null = null;
+  // ---- Fx on and off. It needs WebGPU and a canvas Hydra made by createHydra (present, reset);
+  // without them the box does nothing and every scene is a cut in the one Hydra, as with it not ticked.
+  let fxOver: any = null;      // the canvas Hydra the compositor was made over
+  let fxWork = Promise.resolve();
+  const detachScenes: any[] = [];
+  function syncFx () {
+    fxWork = fxWork.then(async () => {
+      const comp = hydraRenderer;
+      const can = !!(panelParams.fx && panelParams.wgsl && comp && comp.wgslHydra && comp.present && comp.reset);
+      if (fx && (!can || fxOver !== comp)) closeFx();
+      if (panelParams.fx && !can && comp) console.log('fx: needs WebGPU (and not the Core renderer): scenes cut, as with Fx off');
+      if (can && !fx) await openFx(comp);
+    }).catch(err => console.error('fx:', err));
+    return fxWork;
+  }
 
-  function startSourceLoop() {
+  async function openFx (comp) {
+    const { createHydra } = await import('hydra-synth/extensions/vertex/webgpu');
+    const device = comp.wgslHydra.device;
+    const made = await createStageFx({
+      comp,
+      // a scene Hydra: on the compositor's device, the stage's size, nothing put on a canvas, and no
+      // names on window (a sketch gets its names from the eval; two Hydras cannot both own window's)
+      makeScene: async () => {
+        const h = await createHydra({ useWGSL: true, gpuDevice: device, canvas: new OffscreenCanvas(fxCanvas.width, fxCanvas.height), width: fxCanvas.width, height: fxCanvas.height, makeGlobal: false, autoLoop: false, present: false });
+        // the controller serves it as it does any Hydra here: the song's tempo and start, cues by note
+        installParm({ faders: appStore.prefs.parmFaders }).then(parm => { if (parm && parm.midi && parm.midi.attachHydra) detachScenes.push(parm.midi.attachHydra(h)); }).catch(() => {});
+        return h;
+      },
+      hushFor: (text, last) => isParmed(text) && text !== last,   // a parmed sketch leaves no ghosts on the knobs
+      onCurrent: (h) => { stageRenderer.value = h; },
+    });
+    if (hydraRenderer !== comp || !panelParams.fx) { made.dispose(); return; }   // overtaken while it was made
+    fx = made; fxOver = comp;
+    (window as any).hygFx = { state: () => (fx ? fx.state() : 'off'), raw: () => (fx ? fx.raw() : null) };
+    applyRate();
+    stopAnimationLoops();
+    fxActiveRef.value = true;       // the canvas Hydra's own timer stops: one loop ticks all three
+    startFxLoop();
+    // what was playing goes on in the scene Hydra on screen
+    if (fxSketch.value) { try { await fx.scene(fxSketch.value, fxsketchInfo || {}); } catch (err) { console.error('Hydra eval error:', err); } }
+  }
+
+  let fxLoopId: number | null = null;
+  function startFxLoop () {
     let lastTime = performance.now();
-
-    function frame() {
+    function frame () {
       const now = performance.now();
       const dt = now - lastTime;
       lastTime = now;
-
-      // Tick all Hydras in one unified loop for efficiency
-      if (sourceHydras[0]) sourceHydras[0].tick(dt);
-      if (sourceHydras[1]) sourceHydras[1].tick(dt);
-      if (hydraRenderer) hydraRenderer.tick(dt);  // fxHydra
-
-      // Publish to Syphon if active
+      if (fx) fx.tick(dt);     // the scenes in play, then the compositor
       publishToSyphon();
-
-      sourceLoopId = requestAnimationFrame(frame);
+      fxLoopId = requestAnimationFrame(frame);
     }
-
-    sourceLoopId = requestAnimationFrame(frame);
+    fxLoopId = requestAnimationFrame(frame);
+  }
+  function stopAnimationLoops () {
+    if (fxLoopId) { cancelAnimationFrame(fxLoopId); fxLoopId = null; }
+    stopSyphonLoop();
   }
 
-  function cleanupFX() {
-    if (sourceLoopId) {
-      cancelAnimationFrame(sourceLoopId);
-      sourceLoopId = null;
-    }
-    if (sourceHydras[0]) {
-      sourceHydras[0]._destroy?.();
-      sourceHydras[0] = null;
-    }
-    if (sourceHydras[1]) {
-      sourceHydras[1]._destroy?.();
-      sourceHydras[1] = null;
-    }
-    sourceCanvases = [];
-    fxActiveRef.value = false;
-    fxLoaded = false;
+  function closeFx () {
+    if (!fx) return;
+    if (fxLoopId) { cancelAnimationFrame(fxLoopId); fxLoopId = null; }
+    while (detachScenes.length) { try { detachScenes.pop()(); } catch (e) { /* gone already */ } }
+    fx.dispose();
+    fx = null; fxOver = null;
+    stageRenderer.value = hydraRenderer;
+    fxActiveRef.value = false;      // the canvas Hydra ticks itself again and takes the sketch that is up
+    if (syphonActive.value) startSyphonLoop();
   }
-
+  // the stage changed size: the scene Hydras follow the canvas
+  watch([widthRef, heightRef], ([w, h]) => { if (fx && w > 100 && h > 100) fx.resize(w, h); });
 
   const keyctr = ref(0);
-
-  async function toggleFX () {
-    fxActiveRef.value = panelParams.fx;
-    if (!fxActiveRef.value) {
-      // FX turned off, so tear everything down.
-      cleanupFX();
-      // If Syphon is active, start dedicated loop since FX loop stopped
-      if (syphonActive.value) {
-        startSyphonLoop();
-      }
-    } else {
-      // FX turned on - stop dedicated Syphon loop (startSourceLoop will handle it)
-      stopSyphonLoop();
-      await openFX();
-      // Initialize both source Hydras with hush
-      if (sourceHydras[0])
-        await sourceHydras[0].eval('hush()');
-      if (sourceHydras[1])
-        await sourceHydras[1].eval('hush()');
-    }
-  }
 
   let inActState;
 
   function reportInActorState (state) {
     inActState = state;
     // a cue from a recording, pressed at the moment it started when recorded
-    state.pressCue = (n) => { const lib = hydraRenderer && (hydraRenderer as any).playLib; if (lib) lib.press(n, { immediate: true }); };
+    state.pressCue = (n) => { const lib = stageHydra() && (stageHydra() as any).playLib; if (lib) lib.press(n, { immediate: true }); };
     state.onRate = (r: number) => applyRate(r);
   }
   // The show's rate (the stage's InAct player, or an editor's whose sketches come here): every Hydra
@@ -628,7 +546,7 @@
   let showRate = 1;
   function applyRate (r = showRate) {
     showRate = r;
-    for (const h of [sourceHydras[0], sourceHydras[1], hydraRenderer]) if (h) (h as any).rate = r;
+    for (const h of allHydras()) (h as any).rate = r;
   }
   // The stage's InAct player: one, made here, for as long as the stage is. The row above the picture
   // and the live editor's film panel are views of it, so it plays on (with its show, its undo and
@@ -648,19 +566,43 @@
   }
 
 
-  async function toggleWgsl () {
-    if (panelParams.wgsl) {
-      // Get shared device when WGSL is enabled
+  // The stage is WebGPU by default. The device is asked for before the first Hydra is made (gpuReady
+  // holds the canvas back until then), and a machine with no WebGPU gets WebGL without being asked.
+  const gpuReady = ref(false);
+  async function getDevice () {
+    try {
       const { getSharedDevice } = await import("hydra-synth/extensions/vertex/webgpu");
-      sharedDeviceRef.value = await getSharedDevice();
+      return await getSharedDevice();
+    } catch (err) {
+      console.warn('stage: no WebGPU here, so WebGL:', err && err.message ? err.message : err);
+      return null;
+    }
+  }
+  async function startGpu () {
+    if (panelParams.wgsl) {
+      sharedDeviceRef.value = await getDevice();
+      if (!sharedDeviceRef.value) panelParams.wgsl = false;
+    }
+    gpuReady.value = true;
+  }
+  startGpu();
+
+  async function toggleWgsl () {
+    if (!gpuReady.value) return;   // startGpu's own fallback, before any Hydra is made
+    if (panelParams.wgsl) {
+      sharedDeviceRef.value = await getDevice();
+      if (!sharedDeviceRef.value) { panelParams.wgsl = false; return; }
     } else {
       sharedDeviceRef.value = null;
     }
+    closeFx();       // the canvas Hydra is about to be made again: the compositor over it goes first (reportHydra makes it anew)
     keyctr.value++;  // Force Hydra recreation
   }
 
-  watch(()=>panelParams.fx, toggleFX);
+  watch(()=>panelParams.fx, () => syncFx());
   watch(()=>panelParams.wgsl, toggleWgsl);
+  // With Fx on the canvas's Hydra is the compositor and is given no sketch: scenes run in the scene Hydras
+  const canvasSketch = computed(() => (fxActiveRef.value ? '' : fxSketch.value));
   watch(()=>panelParams.syphon, toggleSyphon);
 
 </script>
@@ -687,7 +629,7 @@
     </div>
     <div ref="containerRef" class="hydra-container">
       <Hydra
-        v-if="widthRef > 100 && heightRef > 100"
+        v-if="gpuReady && widthRef > 100 && heightRef > 100"
         :key="keyctr"
         :eval-done="evalDone"
         :external-loop="fxActiveRef"
@@ -695,7 +637,7 @@
         :height="heightRef"
         :preserve-drawing-buffer="syphonAvailable"
         :report-hydra="reportHydra"
-        :sketch="fxSketch"
+        :sketch="canvasSketch"
         :sketch-info="fxsketchInfo"
         :use-core-renderer="panelParams.useCoreRenderer"
         :wgsl="panelParams.wgsl"

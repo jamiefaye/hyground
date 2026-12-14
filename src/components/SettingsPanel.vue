@@ -29,8 +29,9 @@
 <template>
   <div class="settings">
     <h4>Stage</h4>
-    <label title="Transition effects between sketches (two source Hydras crossfaded)"><input v-model="props.params.fx" type="checkbox"> Fx</label>
-    <label title="WebGPU shading language"><input v-model="props.params.wgsl" type="checkbox"> wgsl</label>
+    <label title="Transitions between scenes: a key scene arrives by the transition set on it in the film strip (the box at its top left); one that is not key plays over what is running. Needs WebGPU"><input v-model="props.params.fx" type="checkbox"> Fx</label>
+    <label title="With Fx on: how a key scene arrives when it has no transition of its own">&nbsp;&nbsp;key scenes by <select v-model="prefs.fxDefault"><option value="dissolve">dissolve</option><option value="cut">cut</option></select></label>
+    <label title="The stage draws with WebGPU (on unless this machine has none). Untick for WebGL, to check an issue; Fx needs WebGPU"><input v-model="props.params.wgsl" type="checkbox"> WebGPU</label>
     <label title="Core renderer interface (plugin architecture)"><input v-model="props.params.useCoreRenderer" type="checkbox"> Core</label>
     <label title="Quad rendering"><input v-model="props.params.quad" type="checkbox"> Quad</label>
     <label title="Morph between sketches as they arrive"><input v-model="props.params.morph" type="checkbox"> Morph</label>

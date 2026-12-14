@@ -10,6 +10,7 @@ import { assets } from 'hydra-synth/src/lib/assets.js';
 import { gatherAssets } from 'hydra-synth/src/lib/asset-pack.js';
 import { exportZip, importZip, isZipFile } from '../asset-drop.js';
 import { frameLines } from '../baked-blocks.js';
+import { fxLabel, transitionNames } from '../stage-fx.js';
 
   const props = defineProps({
   	script: String,
@@ -185,6 +186,45 @@ function auditionLive (i, e) {
 	if (sc.cues && sc.cues.length) { stripNote.value = bare ? 'brought up without its cues (Alt)' : `its cues play: ${sc.cues.map(c => `${c.n} at ${Math.round(c.at * 10) / 10} s`).join(', ')}`; console.log('inact:', stripNote.value); }
 }
 
+// ---- how a scene arrives: the box at a key scene's top left, and the list a click on it opens ----
+// Only a key scene has the box (only it can take a transition: the others play over what is
+// running). Empty is the default in settings; `cut` and the transitions are the scene's own, kept
+// in its `//@ fx` line. A click sets the scenes selected when the one clicked is among them.
+const fxNames = transitionNames();
+const fxMenu = ref(null);   // { left, bottom, from, to, name, dur } while the list is open
+const sceneJoin = (scene) => (scene.key ? { label: fxLabel(scene.fx), on: !!(scene.fx && scene.fx.name && scene.fx.name !== 'cut') } : null);
+function fxDoc () { return stripEl.value ? stripEl.value.ownerDocument : document; }
+const fxAway = (e) => { if (!(e.target && e.target.closest && e.target.closest('.inact-fx-menu'))) closeFxMenu(); };
+const fxKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); closeFxMenu(); } };
+function closeFxMenu () {
+	if (!fxMenu.value) return;
+	fxMenu.value = null;
+	const d = fxDoc(); d.removeEventListener('pointerdown', fxAway, true); d.removeEventListener('keydown', fxKey, true);
+}
+function openJoin (i, { rect }) {
+	closeFxMenu();
+	const sc = strip.scenes[i]; if (!sc) return;
+	const sl = strip.getSelection();
+	const [from, to] = sl && sl.from !== undefined && i >= sl.from && i <= sl.to ? [sl.from, sl.to] : [i, i];
+	const d = fxDoc(); const w = d.defaultView || window;
+	fxMenu.value = { left: Math.max(4, Math.min(rect.left, w.innerWidth - 230)), bottom: Math.max(4, w.innerHeight - rect.top + 3), from, to, name: (sc.fx && sc.fx.name) || '', dur: sc.fx && sc.fx.dur >= 0 ? String(sc.fx.dur) : '' };
+	// a click anywhere else, or Escape, puts it away (the list itself stops its own clicks)
+	setTimeout(() => { if (fxMenu.value) { d.addEventListener('pointerdown', fxAway, true); d.addEventListener('keydown', fxKey, true); } }, 0);
+}
+function setFx (name) {
+	const m = fxMenu.value; if (!m || !strip) return;
+	const dur = m.dur === '' || m.dur === null ? NaN : Number(m.dur);
+	const want = name ? { name, ...(name !== 'cut' && dur >= 0 ? { dur } : {}) } : null;
+	const same = (a, b) => (!a && !b) || (!!a && !!b && a.name === b.name && (a.dur ?? -1) === (b.dur ?? -1));
+	const what = m.to > m.from ? `scenes ${m.from} to ${m.to} arrive` : `scene ${m.from} arrives`;
+	strip.change(`${what} by ${want ? fxLabel(want) : 'the default'}`, (sc) => {
+		if (!sc.key || same(sc.fx, want)) return sc;
+		const { fx, ...rest } = sc;
+		return want ? { ...rest, fx: fx && fx.name === want.name && fx.args ? { ...want, args: fx.args } : want } : rest;
+	}, m.from, m.to);
+	closeFxMenu();
+}
+
 // ---- how long a scene stays, typed ----
 // The field in the strip's header is for the selected scenes, or with none selected the scene
 // that is up (so the one playing can be given more time without hunting for it). Empty or 0 is
@@ -245,6 +285,7 @@ function stripTick () {
 	stripFrame = strip.window.requestAnimationFrame(stripTick);
 }
 function closeStrip () {
+	closeFxMenu();
 	if (!strip) return;
 	try { strip.window.cancelAnimationFrame(stripFrame); } catch (err) { /* its window has gone */ }
 	strip.destroy(); strip = null;
@@ -321,6 +362,8 @@ async function makeStrip () {
 		text: frameText,
 		fromText: readPasted,
 		emptyText: 'an empty show: click here and paste sketches (InAct text, plain sketches, Hydra links), or open a file',
+		join: sceneJoin,
+		onJoin: openJoin,
 		onEdit: stripEdit,
 		onOpen: (i, e) => (side.value === 'live' ? auditionLive(i, e) : state.jumpTo(e, i)),
 		onSelection: (sl) => { stripSel.value = sl; },
@@ -515,6 +558,15 @@ onBeforeUnmount(() => { closeStrip(); if (stripPortal) stripPortal.close(); unwa
 		</template>
 	</div>
 	<div ref="stripEl" />
+	<!-- the list a key scene's box opens: how it arrives -->
+	<div v-if="fxMenu" class="inact-fx-menu" :style="{ left: fxMenu.left + 'px', bottom: fxMenu.bottom + 'px' }" @pointerdown.stop @keydown.stop>
+		<div class="inact-fx-title">{{ fxMenu.to > fxMenu.from ? `scenes ${fxMenu.from} to ${fxMenu.to} arrive by` : `scene ${fxMenu.from} arrives by` }}</div>
+		<button :class="{ on: !fxMenu.name }" title="Nothing of its own: the default in settings (key scenes by ...)" @click="setFx('')">default</button>
+		<button v-for="n in fxNames" :key="n" :class="{ on: fxMenu.name === n }" @click="setFx(n)">{{ n }}</button>
+		<label title="How long the transition takes, in seconds of the show. Empty is the transition's own length. Type it, then choose (or Enter for the one lit)">over
+			<input v-model="fxMenu.dur" type="number" min="0" step="0.1" placeholder="its own" @keydown.enter="setFx(fxMenu.name)" @keydown.escape="closeFxMenu"> s
+		</label>
+	</div>
 </div>
 </Teleport>
 </v-container>
@@ -537,6 +589,12 @@ onBeforeUnmount(() => { closeStrip(); if (stripPortal) stripPortal.close(); unwa
 .inact-strip-dur { margin-right: 6px; color: #aaa; }
 .inact-strip-dur input { font: inherit; width: 5.5em; background: #222; color: #ddd; border: 1px solid #666; padding: 0 3px; }
 .inact-strip-dur input:disabled { color: #555; border-color: #444; }
+.inact-fx-menu { position: fixed; z-index: 1600; font: 12px monospace; color: #ddd; background: #2b2b2b; border: 1px solid #f9c; padding: 4px 6px; box-shadow: 0 2px 8px rgba(0,0,0,0.5); white-space: nowrap; }
+.inact-fx-title { color: #f9c; margin-bottom: 3px; }
+.inact-fx-menu button { font: inherit; background: #333; color: #aaa; border: 1px solid #666; padding: 0 6px; margin-right: 4px; }
+.inact-fx-menu button.on { background: #f9c; border-color: #f9c; color: #111; }
+.inact-fx-menu label { color: #aaa; margin-left: 4px; }
+.inact-fx-menu input { font: inherit; width: 5em; background: #222; color: #ddd; border: 1px solid #666; padding: 0 3px; }
 .inact-strip-file { margin-left: 8px; padding-left: 12px; border-left: 1px solid #666; color: #ddd; }
 </style>
 
