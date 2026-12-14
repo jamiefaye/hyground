@@ -223,8 +223,8 @@ async function render() {
  		  console.error('Hydra eval error:', err);
  		  return;
  		}
- 		if (props.evalDone) {
- 			props.evalDone(h, text, timeB4);
+ 		if (props.evalDone && !props.sketchInfo?.step) {   // a morph's step is not one for live
+ 			props.evalDone(h, text, timeB4, props.sketchInfo?.key ? { key: true } : null);   // key: it began from a cleared slate (live keeps that)
  		}
  }
 </script>

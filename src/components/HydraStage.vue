@@ -9,11 +9,10 @@
   import GenPanel from './GenPanel.vue';
   import { RandomHydra } from '../RandomHydra.js';
   import { useAppStore } from '@/stores/app';
-  import { HydraSketchMorpher } from '../HydraSketchMorpher.js';
   import { portal } from 'hydra-synth/src/lib/windows.js';
   import { installParm, isParmed, touchParm } from '../Parm.js';
   import { createInActPlayer, newInfo } from '../inact-player.js';
-  import { createStageFx, transitionFor } from '../stage-fx.js';
+  import { arrival, createStageFx, transitionFor } from '../stage-fx.js';
   const props = defineProps({
     show: Boolean,
     // from the page: fullscreen and help, shown at the end of the stage's row now the app bar is gone
@@ -54,7 +53,6 @@
     wgsl: true,    // WebGPU unless the machine has none (see startGpu); the box stays, for checking an issue on WebGL
     useCoreRenderer: false,  // Toggle between standalone createHydra and core + install()
     quad: false,
-    morph: false,
     syphon: false,
   });
 
@@ -258,19 +256,8 @@
     }
   }
 
-  // Morph state
-  const morpher = new HydraSketchMorpher();
   let lastSketch = '';
   let currentSketch = '';
-  let morphInterval = null;
-
-  function reverseMorph() {
-    if (!lastSketch || !currentSketch || lastSketch === currentSketch) return;
-    // Swap and trigger morph back
-    const target = lastSketch;
-    lastSketch = currentSketch;
-    updater(target, fxsketchInfo);
-  }
 
 
   const mouseData = { x: 0, y:0 };
@@ -386,61 +373,27 @@
   }
 
   async function updater (newV, sketchInfo, e, what) {
-    // Cancel any in-progress morph
-    if (morphInterval) {
-      clearInterval(morphInterval);
-      morphInterval = null;
-    }
-
+    // A morph (Shift-Send in an editor) arrives as its steps, each marked `step`: they play over
+    // what is running like any sketch and are not kept in live
     if (!fx) {
-      // Check if morph mode is enabled and we have a previous sketch
-      if (panelParams.morph && lastSketch && lastSketch !== newV) {
-        try {
-          const steps = morpher.morphSketches(lastSketch, newV, 30);
-          let stepIndex = 0;
-
-          morphInterval = setInterval(() => {
-            if (stepIndex < steps.length) {
-              fxSketch.value = steps[stepIndex].code;
-              fxsketchInfo = sketchInfo;
-              stepIndex++;
-            } else {
-              clearInterval(morphInterval);
-              morphInterval = null;
-              // Set exact destination sketch, not reconstructed version
-              fxSketch.value = newV;
-              lastSketch = currentSketch;
-              currentSketch = newV;
-            }
-          }, 50); // ~20fps morph animation
-        } catch (err) {
-          // Morph failed (incompatible sketches), just do direct switch
-          console.warn('Morph failed, doing direct switch:', err.message);
-          fxSketch.value = newV;
-          fxsketchInfo = sketchInfo;
-          lastSketch = currentSketch;
-          currentSketch = newV;
-        }
-      } else {
-        // No morph - direct switch
-        fxSketch.value = newV;
-        fxsketchInfo = sketchInfo;
-        lastSketch = currentSketch;
-        currentSketch = newV;
-      }
+      fxSketch.value = newV;
+      fxsketchInfo = sketchInfo;
+      lastSketch = currentSketch;
+      currentSketch = newV;
     } else {
       // Fx: the compositor decides where the scene runs. A key scene arrives by its own transition
       // (its //@ fx line, set in the film strip) or, with none, by the default in settings; one that
       // is not key plays over what is running, in the Hydra on screen, and no transition is involved.
       const timeB4 = performance.now();
       try {
-        const h = await fx.scene(newV, sketchInfo || {}, sketchInfo && sketchInfo.key ? transitionFor(sketchInfo.fx, appStore.prefs.fxDefault === 'cut' ? 'cut' : 'dissolve') : null);
+        const told: any = {};   // how it came in, for live: the transition that ran, or a cut
+        const h = await fx.scene(newV, sketchInfo || {}, sketchInfo && sketchInfo.key ? transitionFor(sketchInfo.fx, appStore.prefs.fxDefault === 'cut' ? 'cut' : 'dissolve') : null, told);
         // the sketch playing here is one that ran: what the live editor shows, and what goes on when Fx is turned off
         fxSketch.value = newV;
         fxsketchInfo = sketchInfo;
         lastSketch = currentSketch;
         currentSketch = newV;
-        if (h) evalDone(h, newV, timeB4);
+        if (h && !(sketchInfo && sketchInfo.step)) evalDone(h, newV, timeB4, arrival(told));
       } catch (err) {
         console.error('Hydra eval error:', err);
       }
@@ -557,11 +510,11 @@
   // the InAct recorder hears this stage's cues
   const cueHeard = new WeakSet();
 
-  function evalDone (hydraRenderer, text, timeB4) {
+  function evalDone (hydraRenderer, text, timeB4, how = null) {
     console.log(`Stage evalDone ${timeB4}`);
     const lib = hydraRenderer && hydraRenderer.playLib;
     if (lib && lib.onCue && !cueHeard.has(hydraRenderer)) { cueHeard.add(hydraRenderer); lib.onCue((n) => { if (inActState && inActState.cueDone) inActState.cueDone(n); }); }
-    if (inActState && inActState.evalDone) inActState.evalDone(hydraRenderer, text, timeB4);
+    if (inActState && inActState.evalDone) inActState.evalDone(hydraRenderer, text, timeB4, how);
     if (panelParams.quad) hydraRenderer.synth.render();
   }
 
@@ -623,7 +576,6 @@
         :player="stagePlayer"
         :sketch="fxSketch"
         :update-script="updater"
-        :reverse-morph="reverseMorph"
         :syphon-available="syphonAvailable"
       />
     </div>

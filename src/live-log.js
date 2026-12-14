@@ -7,7 +7,8 @@
 //
 // A session, as stored (v is the record's version, as LJam's project has one):
 //   { v: 1, id, started (ms), updated (ms), source ('stage' | 'editor' | ...), pinned,
-//     entries: [{ timeStamp (ms), sketch, mark?, cues?: [{ n, at }] }] }
+//     entries: [{ timeStamp (ms), sketch, mark?, key?, fx?: { name, dur? }, cues?: [{ n, at }] }] }
+// key: it began from a cleared slate; fx: the transition it came in by on a stage with Fx on (or a cut).
 // The entries are a recording as hyv's writeInAct takes one, so a session is an InAct file away.
 //
 // Old sessions fall away by themselves: not pinned and older than KEEP_DAYS, or the oldest not
@@ -86,7 +87,7 @@ export function openLiveLog ({ source = '', idb = (typeof indexedDB === 'undefin
   async function flush () {
     if (timer) { clearTimeout(timer); timer = null }
     if (!session.entries.length) return     // a page where nothing came up leaves no session
-    await put({ ...session, entries: session.entries.map(e => ({ timeStamp: e.timeStamp, sketch: e.sketch, ...(e.mark ? { mark: true } : {}), ...(e.cues && e.cues.length ? { cues: e.cues.map(c => ({ n: c.n, at: c.at })) } : {}) })) })
+    await put({ ...session, entries: session.entries.map(e => ({ timeStamp: e.timeStamp, sketch: e.sketch, ...(e.mark ? { mark: true } : {}), ...(e.key ? { key: true } : {}), ...(e.key && e.fx && e.fx.name ? { fx: { ...e.fx } } : {}), ...(e.cues && e.cues.length ? { cues: e.cues.map(c => ({ n: c.n, at: c.at })) } : {}) })) })
   }
 
   const api = {

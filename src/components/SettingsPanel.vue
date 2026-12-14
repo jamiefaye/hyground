@@ -34,14 +34,8 @@
     <label title="The stage draws with WebGPU (on unless this machine has none). Untick for WebGL, to check an issue; Fx needs WebGPU"><input v-model="props.params.wgsl" type="checkbox"> WebGPU</label>
     <label title="Core renderer interface (plugin architecture)"><input v-model="props.params.useCoreRenderer" type="checkbox"> Core</label>
     <label title="Quad rendering"><input v-model="props.params.quad" type="checkbox"> Quad</label>
-    <label title="Morph between sketches as they arrive"><input v-model="props.params.morph" type="checkbox"> Morph</label>
     <label v-if="props.syphonAvailable" title="Output to Syphon"><input v-model="props.params.syphon" type="checkbox"> Syphon</label>
-    <h4>Editors</h4>
-    <label title="A monitor beside each editor"><input v-model="prefs.monitors" type="checkbox"> Monitors</label>
-    <label title="Short editors"><input v-model="prefs.limitHeight" type="checkbox"> Limit height</label>
-    <label title="Whatever is pulled into a monitor goes to the stage too"><input v-model="prefs.autoStage" type="checkbox"> Auto stage</label>
-    <label title="Parm sends the parmed sketch to the stage (as Shift does)"><input v-model="prefs.parmsToStage" type="checkbox"> Parms to stage</label>
-    <label title="A parmed constant shows the knob's label (osc1) beside its value; off, the value alone"><input v-model="prefs.parmLabels" type="checkbox"> Parm labels</label>
+    <h4>Controller</h4>
     <label title="Parm puts knobs on the controller's faders too, faders first (the XL3: 1-8 on the faders, then the encoders); off, only named constants (let x = ...) go to a fader"><input v-model="prefs.parmFaders" type="checkbox"> Parm faders</label>
     <h4 title="Pictures, video and models kept in this browser, so sketches load them without the network. A sketch names one by its file name, or by a URL ending in it. Drop files anywhere on the page to add them">Assets</h4>
     <div v-for="m in files" :key="m.key" class="asset">

@@ -192,8 +192,9 @@ class HydraSketchMorpher {
 
       if (funcA && funcB) {
         // Both chains have functions at this position
-        if (funcA.metadata.type === funcB.metadata.type) {
-          // Same type - direct interpolation
+        if (funcA.name === funcB.name) {
+          // The same function - its numbers slide. (It went by type: osc to noise stayed osc to the end
+          // with noise's numbers, and rotate to kaleid was a rotate by the number of sides)
           alignment.push({ type: 'interpolate', funcA, funcB });
         } else {
           // Different types - transition
@@ -350,8 +351,8 @@ class HydraSketchMorpher {
 
     chain.forEach((func, index) => {
       if (index === 0) {
-        // First function (source)
-        code = func.name;
+        // First function (source): called even with no arguments (osc().out(), not osc.out())
+        code = func.name + (func.args && func.args.length > 0 ? '' : '()');
       } else {
         // Chained function
         code += `.${func.name}`;
@@ -390,7 +391,7 @@ class HydraSketchMorpher {
    */
   _validateSketch (sketchCode) {
     try {
-      Parser.parse(sketchCode, { ecmaVersion: 'latest', allowAwaitOutsideFunction: true, allowReturnOutsideFunction: true });
+      parseSketch(sketchCode);   // (it was acorn's Parser, no longer imported here: every step was thrown out and a morph was a cut)
       return true;
     } catch (error) {
       console.warn('Generated invalid sketch:', sketchCode, error.message);

@@ -8,8 +8,7 @@ export const useAppStore = defineStore('app', {
     prefs: {
       monitors: true,       // a monitor Hydra beside each editor
       limitHeight: false,   // short editors
-      autoStage: false,     // whatever lands in a monitor goes to the stage too
-      parmsToStage: false,  // parm sends the parmed sketch to the stage (as Shift does)
+      autoStage: false,     // whatever lands in a monitor goes to the stage too, parms included (the Send icon's latch, a long press)
       autoParm: false,      // whatever lands in a monitor (or on the stage, live) is parmed on arrival
       keepPass: false,      // leaving parm writes the pass (cue 0) though nobody kept it: for recording a performance (the `keep` beside 0 on the cue strip)
       parmLabels: true,     // a parmed constant's cell shows the knob's label (osc1) beside the value

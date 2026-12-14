@@ -7,7 +7,7 @@
   import LiveEditor from './LiveEditor.vue';
   import examples from '../examples.json';
   import { Mutator } from '../Mutator.js';
-  import { Parser } from 'acorn';
+  import { morphSteps } from '../morph-steps.js';
   import { describeControls, formatValue, parmSketch, touchParm } from '../Parm.js';
   import { bakeSketch, BEATS, ingest, orphanPrelude, remembers, splitBaked, STEPS } from '../gesture.js';
   import { portal } from 'hydra-synth/src/lib/windows.js';
@@ -23,7 +23,6 @@
     showVid: Boolean,
     limit: Boolean,
     autoStage: Boolean,    // every sketch shown in the monitor goes to the stage too
-    parmsToStage: Boolean, // parm sends the parmed sketch to the stage, as Shift does
     autoParm: Boolean,     // every sketch pulled into the monitor is parmed on arrival
     parmLabels: { type: Boolean, default: true },   // the cells show the knob's label beside the value
     generate: Boolean,     // the shuffle makes a sketch with the generator instead of loading an example
@@ -139,7 +138,7 @@
     // Check if shift key is pressed and we have a previous sketch to morph from
     if (evt && evt.shiftKey && previousSketch.value && previousSketch.value !== nextSketch.value) {
       setLocalSketch(nextSketch.value, false);
-      await morphToStage(previousSketch.value, nextSketch.value);
+      morphToStage(previousSketch.value, nextSketch.value);
     } else if (parmed.value && !props.stage && (nextSketch.value === parmed.value.source || nextSketch.value === parmed.value.code)) {
       parmToStage();
     } else if (props.autoParm) {
@@ -177,6 +176,7 @@
 
   // Send a sketch to the stage and remember it as the next morph's starting point (A=B)
   function stageSketch (text) {
+    stopMorph();     // a morph under way is over: this is what the stage shows now
     sendToStage(text, { ...sketchInfoRef.value });
     previousSketch.value = text;
   }
@@ -203,117 +203,38 @@
     if (toStage) stageSketch(text);
   }
 
-  async function morphToStage (fromSketch, toSketch) {
-    // Create parameter interpolation steps
-    const steps = await createParameterInterpolationSteps(fromSketch, toSketch);
-
-    // Send each interpolated step
-    for (let i = 0; i < steps.length; i++) {
-      // Update the editor to show the current interpolation step
-      nextSketch.value = steps[i];
-      setLocalSketch(steps[i], true);
-
-      // Wait between steps
-      if (i < steps.length - 1) {
-        await new Promise(resolve => setTimeout(resolve, 150));
-      }
+  // Shift-Send: the stage steps from the sketch last sent to this one (morph-steps.js) in 1.5 s,
+  // by the clock, a late step left out. One sketch with other numbers glides whole; two single
+  // chains are lined up; anything else is a plain send, with the reason said. The monitor and the
+  // editor show the sketch as written from the start; the steps go to the stage alone, marked
+  // `step` so its live log keeps only the sketch arrived at. (Until 2026-12-14 this was nine steps
+  // of every number in the text, shown in the editor as they went, and the stage had a Morph box
+  // of its own that did the same to whatever arrived.)
+  let morphTimer = null; let morphAt = '';   // the step on the stage while a morph runs
+  function stopMorph () { if (morphTimer) { clearInterval(morphTimer); morphTimer = null; } }
+  function morphToStage (fromSketch, toSketch) {
+    const from = morphTimer && morphAt ? morphAt : fromSketch;   // one under way: from where it stands
+    stopMorph();
+    const m = morphSteps(from, toSketch, 30);
+    if (!m.steps.length) {
+      if (m.why) { console.log(`morph: a plain send (${m.why})`); say(`no morph: ${m.why}`, 4000); }
+      stageSketch(toSketch);
+      return;
     }
-
-    // Snap to the exact final target sketch to ensure consistency
-    // This ensures the stage matches exactly what's in the local preview
-    nextSketch.value = toSketch;
-    setLocalSketch(toSketch, true);
-  }
-
-  async function createParameterInterpolationSteps (fromSketch, toSketch) {
-    const steps = [];
-    const numSteps = 8;
-
-    try {
-      // Parse both sketches to extract numeric parameters
-      const fromParams = extractNumericParameters(fromSketch);
-      const toParams = extractNumericParameters(toSketch);
-
-      // Create interpolated versions
-      for (let i = 0; i <= numSteps; i++) {
-        const t = i / numSteps; // 0 to 1
-        const interpolatedSketch = interpolateParameters(fromSketch, toSketch, fromParams, toParams, t);
-        steps.push(interpolatedSketch);
+    console.log(`morph: ${m.steps.length} steps by ${m.how}`);
+    const info = { ...sketchInfoRef.value, key: false };
+    const steps = m.steps; const began = performance.now(); const STEP = 50;
+    let shown = -1;
+    previousSketch.value = toSketch;
+    morphTimer = setInterval(() => {
+      const due = Math.floor((performance.now() - began) / STEP);
+      if (due < steps.length) {
+        if (due !== shown) { shown = due; morphAt = steps[due]; sendToStage(steps[due], { ...info, step: true }); }
+      } else {
+        stopMorph(); morphAt = '';
+        sendToStage(toSketch, info);           // the sketch as written
       }
-    } catch (error) {
-      console.log('Parameter interpolation failed, falling back to simple transition:', error);
-      // Fallback to simple transition
-      steps.push(fromSketch);
-      steps.push(toSketch);
-    }
-
-    return steps;
-  }
-
-  // The numeric literals of a sketch, in source order, with their spans: what Shift-morph interpolates.
-  // Parsed, not scanned: a regex here used to pick up numbers in comments (a date in a credit line)
-  // and morph them along with the parameters. Subscripts (o[1]) are left out; a parse error throws,
-  // and the caller falls back to a plain cut.
-  function extractNumericParameters (code) {
-    const ast = Parser.parse(code, { ecmaVersion: 'latest', allowAwaitOutsideFunction: true, allowReturnOutsideFunction: true });
-    const params = [];
-    const skip = new Set(['type', 'start', 'end', 'loc', 'range']);
-    const visit = (node) => {
-      if (!node || typeof node.type !== 'string') return;
-      if (node.type === 'Literal' && typeof node.value === 'number') {
-        params.push({ value: node.value, start: node.start, end: node.end, original: node.raw });
-        return;
-      }
-      if (node.type === 'MemberExpression') { visit(node.object); if (node.computed && node.property.type !== 'Literal') visit(node.property); return; }
-      for (const key of Object.keys(node)) {
-        if (skip.has(key)) continue;
-        const child = node[key];
-        if (Array.isArray(child)) child.forEach(visit);
-        else if (child && typeof child.type === 'string') visit(child);
-      }
-    };
-    visit(ast);
-    return params;
-  }
-
-  function interpolateParameters (fromCode, toCode, fromParams, toParams, t) {
-    // Use Hydra's array extensions for smooth interpolation
-    // Create arrays for from/to values and use Hydra's built-in easing
-    let result = fromCode;
-
-    // Sort parameters by position (descending) to replace from end to start
-    const sortedFromParams = [...fromParams].sort((a, b) => b.start - a.start);
-    const sortedToParams = [...toParams].sort((a, b) => b.start - a.start);
-
-    // Only interpolate if we have matching parameter counts
-    const minCount = Math.min(sortedFromParams.length, sortedToParams.length);
-
-    for (let i = 0; i < minCount; i++) {
-      const fromParam = sortedFromParams[i];
-      const toParam = sortedToParams[i];
-
-      // Create interpolated value using Hydra-style array interpolation
-      // Arrays can be used with .ease() and .smooth() in Hydra
-      const fromVal = fromParam.value;
-      const toVal = toParam.value;
-
-      // Use smooth interpolation - this could be enhanced to use actual Hydra arrays
-      const interpolatedVal = fromVal + (toVal - fromVal) * smoothStep(t);
-
-      // Replace the parameter with interpolated value
-      const beforeParam = result.substring(0, fromParam.start);
-      const afterParam = result.substring(fromParam.end);
-      const formattedVal = interpolatedVal.toFixed(2);
-
-      result = beforeParam + formattedVal + afterParam;
-    }
-
-    return result;
-  }
-
-  function smoothStep (t) {
-    // Smooth step function similar to Hydra's easing
-    return t * t * (3 - 2 * t);
+    }, STEP / 2);
   }
 
 
@@ -402,7 +323,7 @@
   // Connected to the knob icon: hand the sketch's constants to the EC4 (setup 14 PARM).
   // Not parmed: plain click parms (the editor keeps the sketch as written, the preview runs
   // the parmed one, an overlay shows the live values). Shift: send the parmed sketch to the
-  // stage too (so do the Auto Stage and Parms to Stage boxes). Alt: labels by the literal's
+  // stage too (so does the Send icon's latch). Alt: labels by the literal's
   // first digit (osc5) instead of argument position (osc1). Meta: show the parmed sketch in
   // the editor.
   // Parmed: a click leaves parm, and leaving bakes: the knobs where they stand, the takes and the
@@ -414,7 +335,7 @@
     const opts = {
       label: evt.altKey ? 'digit' : 'index',
       showCode: evt.metaKey,
-      toStage: evt.shiftKey || props.autoStage || props.parmsToStage,
+      toStage: evt.shiftKey || props.autoStage,
     };
     // A baked block changed by hand since this page wrote it, and the page still has what it wrote:
     // which one is meant is the person's call. (With nothing remembered the text is all there is,
@@ -450,6 +371,31 @@
   // released early or slid off: a plain click, or nothing. (After a long press the click that follows is swallowed in parm.)
   function parmUp () { clearTimeout(latchTimer); latchTimer = null; }
   function parmOff () { parmUp(); latchPressed = false; }
+  // The same latch on the Send icon: a long press holds send to stage down. It is the auto stage
+  // preference (`prefs.autoStage`, once a box in settings): while it is on, whatever lands in a
+  // monitor of the editor bank goes to the stage too, parms included. A click still sends, as ever;
+  // another long press lets the latch go.
+  const stageLatched = computed(() => !!prefs.autoStage);
+  let sendTimer = null; let sendPressed = false;
+  function sendDown (evt) {
+    if (evt.button) return;
+    sendPressed = false;
+    clearTimeout(sendTimer);
+    sendTimer = setTimeout(() => {
+      sendTimer = null; sendPressed = true;
+      const on = !stageLatched.value;
+      prefs.autoStage = on;
+      console.log(on ? 'stage: send latched, what lands in a monitor goes to the stage too' : 'stage: send latch off');
+      say(on ? 'send latched: what lands in a monitor goes to the stage too (long press again: off)' : 'send latch off', 4000);
+      if (on) sendTargetHydra({});     // and what is here now goes, as the press of a Send does
+    }, LATCH_MS);
+  }
+  function sendUp () { clearTimeout(sendTimer); sendTimer = null; }
+  function sendOff () { sendUp(); sendPressed = false; }
+  function sendClick (evt) {
+    if (sendPressed) { sendPressed = false; return; }   // the click that ends a long press
+    sendTargetHydra(evt);
+  }
   const edited = ref(null);   // { text, opts } while the hand-edit question is up
   function answerEdited (prefer) {
     const q = edited.value;
@@ -461,7 +407,7 @@
   // A parm already running ends first (overtaken); the new code's parm.begin() relabels the knobs.
   // A sketch with baked gestures (gesture.js) is taken apart first: each baked array's place is a
   // constant again with its gesture playing on the knob, and the editor shows the sketch without the block.
-  function parmNow (text, { label = 'index', showCode = false, toStage = props.autoStage || props.parmsToStage, prefer = 'block' } = {}) {
+  function parmNow (text, { label = 'index', showCode = false, toStage = props.autoStage, prefer = 'block' } = {}) {
     if (parmed.value) overtaken();
     textGraph.value = false;   // the graph, if it was open on the text, is parm's from here
     const ing = ingest(text, s => parmSketch(s, { label }), { prefer });
@@ -1463,10 +1409,10 @@
     });
   }
 
-  function evalDone (hydraRenderer, text, timeB4) {
+  function evalDone (hydraRenderer, text, timeB4, how) {
     console.log(`evalDone ${timeB4}`);
     hearCues(hydraRenderer);
-    if (inActState) inActState.evalDone(hydraRenderer, text, timeB4);
+    if (inActState) inActState.evalDone(hydraRenderer, text, timeB4, how);
   }
 
   // The live editor's Mod-Enter: the text runs where this view's monitor is (on the stage, the stage)
@@ -1517,9 +1463,9 @@
         </v-tooltip>
         <!-- On the stage (live) the monitor is the stage, so Send has no meaning. The recorder stays: the stage
              panel's InActor hears everything the stage runs, this one only what this view runs (a dub) -->
-        <v-tooltip v-if="!stage" location="bottom" text="Send to Stage">
+        <v-tooltip v-if="!stage" location="bottom" max-width="300" :text="stageLatched ? 'Send to Stage. Shift: morph there from the sketch last sent. Latched: what lands in a monitor goes to the stage too (long press: off)' : 'Send to Stage. Shift: morph there from the sketch last sent. Long press: latch, so what lands in a monitor goes to the stage too'">
           <template #activator="{ props: tooltipProps }">
-            <ICarbonSendActionUsage v-bind="tooltipProps" @click="sendTargetHydra" />
+            <ICarbonSendActionUsage v-bind="tooltipProps" :class="{ 'parm-latched': stageLatched }" @click="sendClick" @pointerdown="sendDown" @pointerup="sendUp" @pointerleave="sendOff" />
           </template>
         </v-tooltip>
         <v-tooltip location="bottom" text="Record/Play Controls">
@@ -1585,6 +1531,7 @@
       <span class="cue-strip">
         <button class="cue" :class="{ filled: takes.has(0), pass: recCues.has(0), going: going.get(0) === 'playing', waiting: going.get(0) === 'waiting' }" :title="passTitle" @click="passButton($event)" @contextmenu.prevent="runCue(0)" @dblclick="runCue(0, $event)">0</button>
         <button class="cue keep" :class="{ on: prefs.keepPass }" :title="prefs.keepPass ? 'Keep is on: leaving parm writes the pass into the sketch as cue 0 without being asked, for recording a performance where what is played is wanted. The sketch without it is one undo back. Click: off' : 'Keep: leaving parm writes the pass into the sketch as cue 0 without being asked, for recording a performance (it plays only when asked: Option+0). Off, a pass is written only when 0 was clicked, and one not kept is one undo back'" @click="prefs.keepPass = !prefs.keepPass">keep</button>
+        <button class="cue keep" :class="{ on: prefs.parmLabels }" title="Labels: a parmed constant shows the knob's label (osc1) beside its value; off, the value alone. Read at the next parm" @click="prefs.parmLabels = !prefs.parmLabels">labels</button>
         <button class="cue" :class="{ armed: armed === 0 }" title="Cycle: g on a cell (or after turning a knob) records that one knob for a set number of beats; it then repeats on the beat grid and bakes as a plain Hydra array, which stock Hydra plays" @click="arm(0)">cycle</button>
         <button v-for="n in CUES" :key="n" class="cue" :class="cueClass(n)" :title="cueTitle(n)" @click="arm(n, $event)" @contextmenu.prevent="runCue(n)" @dblclick="runCue(n, $event)">{{ n }}</button>
       </span>

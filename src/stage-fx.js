@@ -78,6 +78,15 @@ export function transitionFor (fx, fallback = 'cut', warn = console.warn) {
   const dur = fx && fx.name === name && fx.dur >= 0 ? fx.dur : t.dur
   return { name: t.name, dur, text: t.text }
 }
+/**
+ * What live keeps of how a scene came in, from what the compositor told (`told` of fx.scene):
+ * { key, fx } for a key scene, the transition that ran or a cut; nothing for one that played over
+ * what was running.
+ */
+export function arrival (told) {
+  if (!told || (told.how !== 'cut' && told.how !== 'transition')) return null
+  return { key: true, fx: told.how === 'transition' && told.fx ? { name: told.fx.name, dur: told.fx.dur } : { name: 'cut' } }
+}
 /** A scene's fx as a few words for a label: 'dissolve 0.5', 'cut', or '' when nothing is set. */
 export function fxLabel (fx) {
   if (!fx || !fx.name) return ''
@@ -138,11 +147,14 @@ export async function createStageFx ({ comp, makeScene, hushFor = () => false, o
     tellCurrent()
   }
 
-  async function arrive (text, info, fx) {
+  // `told`, the caller's, is filled with how the scene came in, once it has: how ('over', 'cut',
+  // 'transition') and for a transition its name and length (what live records)
+  async function arrive (text, info, fx, told) {
     if (disposed) return null
     const d = plan(st, { key: !!(info && info.key), fx: !!fx })
     if (d.finish) finish('another scene arrived')
     const h = scenes[d.where]
+    if (told) told.how = d.how
     if (d.how !== 'transition') {
       if (d.how === 'cut' || hushFor(text, last[d.where])) h.hush()
       last[d.where] = text
@@ -173,9 +185,11 @@ export async function createStageFx ({ comp, makeScene, hushFor = () => false, o
     } catch (err) {
       console.warn(`fx: the transition '${fx.name}' did not run; a cut instead:`, err)
       if (st.flight === flight) finish('the transition did not run')
+      if (told) told.how = 'cut'
       return h
     }
     if (st.flight === flight) { flight.phase = 'warm'; say(`'${fx.name}' ${fx.dur} s, warming up`) }
+    if (told) told.fx = { name: fx.name, dur: Math.max(0, Number(fx.dur) || 0) }
     return h
   }
 
@@ -202,9 +216,10 @@ export async function createStageFx ({ comp, makeScene, hushFor = () => false, o
 
   return {
     /** A scene arrives. fx: null (as its key flag says: over, or a cut) or a transition { name, dur, text };
-     *  a transition is only taken by a key scene. Resolves to the Hydra it runs in; rejects if it did not run. */
-    scene (text, info = {}, fx = null) {
-      const job = queue.then(() => arrive(text, info, fx))
+     *  a transition is only taken by a key scene. `told`, an object of the caller's, is given `how`
+     *  ('over', 'cut', 'transition') and for a transition `fx: { name, dur }`: what happened. Resolves to the Hydra it runs in; rejects if it did not run. */
+    scene (text, info = {}, fx = null, told = null) {
+      const job = queue.then(() => arrive(text, info, fx, told))
       queue = job.catch(() => {})
       return job
     },

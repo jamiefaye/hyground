@@ -238,3 +238,13 @@ test('live: an edited sketch takes the presses of the one it was', () => {
   assert.equal(st.recordA[4].cues, undefined);
   assert.equal(st.carryCues('nope', 'b'), 0);
 });
+
+test('live keeps how a scene came in: key, and the transition the stage ran', () => {
+  const st = new InActorState(() => {}, {});
+  st.pushSketch('a');
+  st.pushSketch('b', { key: true });
+  st.pushSketch('c', { key: true, fx: { name: 'dissolve', dur: 2 } });
+  st.pushSketch('d', { fx: { name: 'dissolve' } });          // not key: no transition can have run
+  st.evalDone({}, 'e', 0, { key: true, fx: { name: 'cut' } });
+  assert.deepEqual(st.recordA.map(e => [e.sketch, e.key, e.fx]), [['a', undefined, undefined], ['b', true, undefined], ['c', true, { name: 'dissolve', dur: 2 }], ['d', undefined, undefined], ['e', true, { name: 'cut' }]]);
+});

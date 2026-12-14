@@ -224,3 +224,15 @@ test('a scene\'s fx comes to a cut or a transition; nothing set is the default; 
   assert.equal(fxLabel({ name: 'cut' }), 'cut')
   assert.equal(fxLabel(null), '')
 })
+
+test('the compositor tells how a scene came in, and live keeps a key scene\'s transition', async () => {
+  const { arrival } = await import('./stage-fx.js')
+  const { fx } = await rig()
+  const a = {}; await fx.scene('one', {}, null, a)
+  assert.equal(a.how, 'over'); assert.equal(arrival(a), null)
+  const b = {}; await fx.scene('two', { key: true }, null, b)
+  assert.deepEqual(arrival(b), { key: true, fx: { name: 'cut' } })
+  const c = {}; await fx.scene('three', { key: true }, { ...DISSOLVE, dur: 2 }, c)
+  assert.deepEqual(arrival(c), { key: true, fx: { name: 'dissolve', dur: 2 } })
+  assert.equal(arrival(null), null); assert.equal(arrival({}), null)
+})

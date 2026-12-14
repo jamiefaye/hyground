@@ -39,11 +39,17 @@ class InActorState {
   }
 
 
-  pushSketch (code)
+  // how: the way it came in, when the host knows: { key } for one that began from a cleared slate,
+  // and { key, fx: { name, dur } } for the transition the stage's Fx ran (or { name: 'cut' })
+  pushSketch (code, how)
   {
     const snapshot = {
       timeStamp: Date.now(),
       sketch:    code,
+    }
+    if (how && how.key) {
+      snapshot.key = true
+      if (how.fx && how.fx.name) snapshot.fx = { name: String(how.fx.name), ...(how.fx.dur >= 0 ? { dur: how.fx.dur } : {}) }
     }
     // an edit of a sketch that was up, made away from the keys (the graph): its presses come along
     const carry = this.carried; this.carried = null
@@ -62,7 +68,7 @@ class InActorState {
   }
 
 
-  evalDone (hydraRenderer, text, timeB4) {
+  evalDone (hydraRenderer, text, timeB4, how) {
     const outA = []
     // activeFromBefore is a custom hyv feature for recording - optional
     if (hydraRenderer.activeFromBefore) {
@@ -75,7 +81,7 @@ class InActorState {
     }
     outA.push(text);
     const code = outA.join('');
-    this.pushSketch(code);
+    this.pushSketch(code, how);
   }
 
   doClear (e)

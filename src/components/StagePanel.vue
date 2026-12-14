@@ -7,7 +7,6 @@
     player: Object,
     updateScript: Function,
     sketch: String,
-    reverseMorph: Function,
     syphonAvailable: Boolean,
     openEditors: Function,
     openSettings: Function,
@@ -41,16 +40,6 @@
           hide-details
           label="Live"
         />
-      </template>
-    </v-tooltip>
-    <v-tooltip text="Morph back to previous sketch">
-      <template #activator="{ props: tooltipProps }">
-        <v-btn
-          v-bind="tooltipProps"
-          size="x-small"
-          :disabled="!props.params.morph"
-          @click="props.reverseMorph"
-        >Rev</v-btn>
       </template>
     </v-tooltip>
   </v-row></v-col><v-col>

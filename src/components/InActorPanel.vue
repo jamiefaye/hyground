@@ -87,10 +87,11 @@ let showAt = null;       // where the show's selection ended when the strip last
 // a session's entries (sketches with the time each came up) as scenes: each stays until the next came up
 const scenesOf = (entries) => (entries || []).map((en, i) => ({
 	dur: i < entries.length - 1 ? Math.max(0, Math.round(entries[i + 1].timeStamp - en.timeStamp) / 1000) : 0,
-	mark: !!en.mark, key: false, sketch: en.sketch,
+	mark: !!en.mark, key: !!en.key, sketch: en.sketch,
+	...(en.key && en.fx && en.fx.name ? { fx: { ...en.fx } } : {}),   // how it came in: the transition that ran
 	cues: (en.cues || []).map(c => ({ n: c.n, at: c.at })).sort((x, y) => x.at - y.at),
 }));
-const copyScene = (sc) => ({ ...sc, cues: (sc.cues || []).map(c => ({ ...c })) });
+const copyScene = (sc) => ({ ...sc, ...(sc.fx ? { fx: { ...sc.fx } } : {}), cues: (sc.cues || []).map(c => ({ ...c })) });
 
 async function showLive (fit = false) {
 	const ses = liveId.value ? await liveLog.load(liveId.value) : null;
@@ -180,7 +181,7 @@ async function forgetSession () {
 function auditionLive (i, e) {
 	const sc = liveScenes[i];
 	if (!sc || !state.updateText) return;
-	state.updateText(sc.sketch, { key: false, mark: false, dur: sc.dur }, e, 'step');
+	state.updateText(sc.sketch, { key: !!sc.key, mark: false, dur: sc.dur, ...(sc.fx ? { fx: sc.fx } : {}) }, e, 'step');   // as it came in then: from a cleared slate, by its transition
 	const bare = !!(e && e.altKey);
 	state.playCues(bare ? null : sc);
 	if (sc.cues && sc.cues.length) { stripNote.value = bare ? 'brought up without its cues (Alt)' : `its cues play: ${sc.cues.map(c => `${c.n} at ${Math.round(c.at * 10) / 10} s`).join(', ')}`; console.log('inact:', stripNote.value); }
