@@ -83,7 +83,8 @@
   const liveTyped = (t: string) => { liveNow = t; };
   watch(fxSketch, v => { if (!liveFocused.value || liveNow === livePushed) { liveText.value = v; livePushed = liveNow = v; } });
 
-  // ---- the editor popup: the Editors panel (monitors and all) in a window of its own on the
+  // ---- the sketch bank (its name for the user; in the code it is still Editors and 'hyg-editors', which is
+  // what its window's place is remembered under): the Editors panel (monitors and all) in a window of its own on the
   // laptop screen, or in a box over the picture when popups are blocked. Same page, same Hydra
   // objects: it talks to this stage as the drawer does. Shift-click keeps the old separate /editor window.
   const editorsRoot = ref<HTMLElement | null>(null);
@@ -91,7 +92,7 @@
   async function toggleEditors (evt?: MouseEvent) {
     if (evt && evt.shiftKey) { window.open('/editor', 'editor', 'width=500,height=1080,left=20'); return; }
     if (editorsPortal && !editorsPortal.closed) { editorsPortal.close(); return; }
-    const p = await portal('hyg-editors', { role: 'panel', title: 'Hydra editors', width: 520, height: 960, boxStyle: 'position: fixed; left: 8px; top: 48px; width: 480px; max-width: calc(100vw - 16px); max-height: calc(100vh - 56px); overflow: auto; z-index: 1500; padding: 4px; background: rgba(255,255,255,0.96); border: 1px solid #888; box-sizing: border-box;' });
+    const p = await portal('hyg-editors', { role: 'panel', title: 'Hydra sketch bank', width: 520, height: 960, boxStyle: 'position: fixed; left: 8px; top: 48px; width: 480px; max-width: calc(100vw - 16px); max-height: calc(100vh - 56px); overflow: auto; z-index: 1500; padding: 4px; background: rgba(255,255,255,0.96); border: 1px solid #888; box-sizing: border-box;' });
     if (!p) return;
     editorsPortal = p;
     p.onClose(() => { editorsRoot.value = null; editorsPortal = null; });
@@ -404,7 +405,7 @@
       const timeB4 = performance.now();
       try {
         const told: any = {};   // how it came in, for live: the transition that ran, or a cut
-        const h = await fx.scene(newV, sketchInfo || {}, sketchInfo && sketchInfo.key ? transitionFor(sketchInfo.fx, appStore.prefs.fxDefault === 'cut' ? 'cut' : 'dissolve') : null, told);
+        const h = await fx.scene(newV, sketchInfo || {}, sketchInfo && sketchInfo.key ? transitionFor(sketchInfo.fx, appStore.prefs.fxDefault || 'dissolve') : null, told);
         // the sketch playing here is one that ran: what the live editor shows, and what goes on when Fx is turned off
         fxSketch.value = newV;
         fxsketchInfo = sketchInfo;
@@ -572,6 +573,8 @@
     keyctr.value++;  // Force Hydra recreation
   }
 
+  // the edit monitors draw with what the stage draws with (EditorView monBackend)
+  watch([gpuReady, () => panelParams.wgsl], ([ready, gpu]) => { if (ready) appStore.stageGpu = !!gpu; }, { immediate: true });
   watch(()=>panelParams.fx, () => syncFx());
   watch(()=>panelParams.wgsl, toggleWgsl);
   // With Fx on the canvas's Hydra is the compositor and is given no sketch: scenes run in the scene Hydras

@@ -218,7 +218,11 @@ test('a scene\'s fx comes to a cut or a transition; nothing set is the default; 
   assert.equal(transitionFor({ name: 'sparkle', dur: 9 }, 'dissolve', t => said.push(t)).dur, 0.5)   // the default's own length
   assert.equal(transitionFor({ name: 'sparkle' }, 'cut', t => said.push(t)), null)
   assert.equal(said.length, 1)                                                                          // said once
-  assert.deepEqual(transitionNames(), ['cut', 'dissolve'])
+  assert.deepEqual(transitionNames(), ['cut', 'dissolve', 'dip', 'wipe', 'iris', 'push', 'luma'])
+  for (const n of transitionNames().slice(1)) {   // each is a whole transition: its own name, a length, a sketch that ends on the compositor's o0
+    const t = transitionFor({ name: n }, 'cut')
+    assert.equal(t.name, n); assert.ok(t.dur > 0); assert.match(t.text, /\.out\(\)$/)
+  }
   assert.equal(fxLabel({ name: 'dissolve', dur: 0.5 }), 'dissolve 0.5')
   assert.equal(fxLabel({ name: 'dissolve' }), 'dissolve')
   assert.equal(fxLabel({ name: 'cut' }), 'cut')

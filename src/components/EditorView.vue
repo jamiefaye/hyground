@@ -69,6 +69,23 @@
   let hydraRenderer;
   let hydraCanvas;
 
+  // The monitor draws with what the stage draws with, so it shows what the stage will: WebGPU on
+  // the page's one shared device unless the stage is on WebGL (its settings box, or a machine with
+  // no WebGPU). With no stage in this page it is WebGPU where there is any. A change makes the
+  // monitor's Hydra again.
+  const monDevice = ref(null);
+  const monReady = ref(false);
+  const monKey = ref(0);
+  async function monBackend () {
+    let dev = null;
+    if (useAppStore().stageGpu !== false) {
+      try { dev = await (await import('hydra-synth/extensions/vertex/webgpu')).getSharedDevice(); } catch (err) { dev = null; }
+    }
+    if (monReady.value && dev === monDevice.value) return;
+    monDevice.value = dev; monReady.value = true; monKey.value++;
+    console.log(`monitor: ${dev ? 'WebGPU' : 'WebGL'}`);
+  }
+  watch(() => useAppStore().stageGpu, monBackend, { immediate: true });
   async function reportHydra (newH, newCanvas) {
     hydraRenderer = newH;
     hydraCanvas = newCanvas;
@@ -1432,7 +1449,11 @@
     <template v-if="showVid && !stage">
       <td>
         <Hydra
+          v-if="monReady"
+          :key="monKey"
           :eval-done="evalDone"
+          :gpu-device="monDevice"
+          :wgsl="!!monDevice"
           :height="108"
           :report-hydra="reportHydra"
           :sketch="sketch"

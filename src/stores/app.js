@@ -4,6 +4,9 @@ import { defineStore } from 'pinia'
 export const useAppStore = defineStore('app', {
   state: () => ({
     isFullscreen: false,
+    // What the stage in this page draws with: true WebGPU, false WebGL, null when there is no stage
+    // here or it has not said yet. The edit monitors follow it, so a monitor shows what the stage will
+    stageGpu: null,
     // Editor preferences (the settings panel edits them; Editors and the live view read them)
     prefs: {
       monitors: true,       // a monitor Hydra beside each editor

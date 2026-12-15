@@ -16,7 +16,7 @@
     openDocumentation: Function,
   });
 
-  // Edit: the Editors panel in a popup (or a box over the picture); Shift: the old separate /editor window
+  // Sketch bank (the Editors panel; it was the Edit button until 2026-12-15) in a popup (or a box over the picture); Shift: the old separate /editor window
   function openEditor (evt) {
     if (props.openEditors) props.openEditors(evt);
     else window.open('/editor', 'editor', 'width=500,height=1080,left=20');
@@ -26,9 +26,9 @@
 
 <template>
   <v-container fluid class="stage-row"><v-row align="center"><v-col><v-row align="center">
-    <v-tooltip text="Editors in a popup window, or a box if popups are blocked (Shift: separate window)">
+    <v-tooltip text="The sketch bank: sketches in a row of editors, each with its monitor, to try and send to the stage. In a window of its own, or a box if popups are blocked (Shift: separate window)">
       <template #activator="{ props: tooltipProps }">
-        <v-btn v-bind="tooltipProps" size="x-small" @click="openEditor">Edit</v-btn>
+        <v-btn v-bind="tooltipProps" size="x-small" @click="openEditor">Sketch bank</v-btn>
       </template>
     </v-tooltip>
     <v-tooltip text="Live editor over the picture (Cmd/Ctrl-Shift-H; Cmd/Ctrl-Enter runs, Cmd/Ctrl-. halts a running sequence)">
@@ -56,7 +56,7 @@
         <IMdiTuneVertical v-bind="tooltipProps" @click="props.openKnobs && props.openKnobs()" />
       </template>
     </v-tooltip>
-    <v-tooltip text="Settings: stage modes and editor options">
+    <v-tooltip text="Settings: the stage's modes, the controller, assets and the generator">
       <template #activator="{ props: tooltipProps }">
         <IMdiCogOutline v-bind="tooltipProps" @click="props.openSettings && props.openSettings()" />
       </template>

@@ -96,7 +96,10 @@
   const idle = (f, h) => h.role === 'compositor' && !!f.fx && !f.fx.flight && !!h.code;
   const levelsOf = o => o.levels.map(l => (l.on ? l.level : `(${l.level} off)`)).join(' ');
   const levelsText = o => (!o.levels.length ? 'no chain' : o.levels.length === 1 ? (o.levels[0].level === 0 && o.levels[0].on ? '1 chain' : `1 chain · level ${levelsOf(o)}`) : `levels ${levelsOf(o)}`);
-  const outName = (h, o) => (h.role === 'compositor' && o.i === 3 ? 'o3 · M' : `o${o.i}`);
+  const outName = (h, o) => (h.role !== 'compositor' ? `o${o.i}` : o.i === 0 ? 'o0 · result' : o.i === 3 ? 'o3 · M' : `o${o.i}`);
+  // The compositor's o1 and o2 are shown only when a transition's sketch draws on them (none of the
+  // built-ins does): its o0 is the combined picture while a transition runs, its o3 is M
+  const outsOf = h => (h.role !== 'compositor' ? h.outputs : h.outputs.filter(o => o.i === 0 || o.i === 3 || o.levels.length));
 
   // the whole reading and the log as text, to paste somewhere
   async function copy (e) {
@@ -133,16 +136,16 @@
         <span class="dbg-p"><i :style="{ width: ((facts.fx.flight ? facts.fx.flight.p : 0) * 100).toFixed(1) + '%' }" /></span>
         <span class="dbg-fx-p" :class="{ dim: !facts.fx.flight }">p {{ facts.fx.flight ? secs(facts.fx.flight.p) : '-' }}</span>
         <span class="dbg-fx-wait dim" title="How long the transition ran unseen before it was shown">{{ facts.fx.flight ? `waited ${facts.fx.flight.waited.toFixed(0)} ms` : '' }}</span>
-        <span class="dbg-fx-words">{{ facts.fx.words }}</span>
+        <span class="dbg-fx-words" :title="facts.fx.words">{{ facts.fx.flight ? `in flight: A = ${facts.fx.on}, B = ${facts.fx.flight.to}` : `on screen: ${facts.fx.on} · spare: ${facts.fx.spare}` }}</span>
       </div>
       <div v-else class="dbg-fx dim"><b>fx</b> off: one Hydra, every scene a cut or over</div>
 
       <div v-for="(h, row) in facts.hydras" :key="h.role" class="dbg-hydra" :class="{ idle: standing(facts, h).startsWith('spare') }">
         <div class="dbg-head">
-          <b>{{ h.role }}</b>
-          <span v-if="standing(facts, h)" class="dbg-pill">{{ standing(facts, h) }}</span>
+          <b class="dbg-role">{{ h.role }}</b>
+          <span v-if="facts.fx" class="dbg-pill dbg-standing">{{ standing(facts, h) }}</span>
           <span>{{ h.backend }}{{ h.float ? ' float' : '' }} {{ h.w }}×{{ h.h }}</span>
-          <span title="Sketch time: Hydra's time, which runs at speed × the show's rate">time {{ secs(h.time) }} · speed {{ secs(h.speed) }} · rate {{ secs(h.rate) }}</span>
+          <span class="dbg-times" title="Sketch time: Hydra's time, which runs at speed × the show's rate">time {{ secs(h.time) }} · speed {{ secs(h.speed) }} · rate {{ secs(h.rate) }}</span>
           <span v-if="h.bpm !== null">bpm {{ secs(h.bpm, 1) }}</span>
           <span v-if="h.building" class="warn">building</span>
           <span v-if="h.sequence" class="dbg-pill" title="The sketch is a sequence (it yields)">sequence {{ h.sequence }}</span>
@@ -150,7 +153,7 @@
         </div>
         <div class="dbg-code dim" :title="h.code">{{ idle(facts, h) ? 'no sketch of its own now; the last transition was ' : '' }}{{ h.code || 'no sketch' }}<template v-if="h.codeLines > 1"> … {{ h.codeLines }} lines</template></div>
         <div class="dbg-outs">
-          <div v-for="o in h.outputs" :key="o.i" class="dbg-out" :class="{ shown: !idle(facts, h) && (h.shown === o.i || h.shown === 'all'), empty: !o.levels.length }" :title="!idle(facts, h) && (h.shown === o.i || h.shown === 'all') ? 'The output this Hydra shows' : ''">
+          <div v-for="o in outsOf(h)" :key="o.i" class="dbg-out" :class="{ shown: !idle(facts, h) && (h.shown === o.i || h.shown === 'all'), empty: !o.levels.length }" :title="!idle(facts, h) && (h.shown === o.i || h.shown === 'all') ? 'The output this Hydra shows' : ''">
             <canvas v-if="pics && h.backend === 'WebGPU'" :ref="el => setCell(row, o.i, el)" :width="CW" :height="CH" />
             <div class="dbg-out-line">
               <b>{{ outName(h, o) }}</b>
@@ -220,6 +223,9 @@
 .dbg-pill.many { border-color: #9cc7ff; color: #9cc7ff; }
 .dbg-pill.lit { border-color: #7fd18a; color: #7fd18a; }
 .dbg-pill.wait { border-color: #f2b84b; color: #f2b84b; }
+.dbg-role { flex: 0 0 76px; }
+.dbg-standing { flex: 0 0 150px; text-align: center; overflow: hidden; }
+.dbg-times { flex: 0 0 270px; overflow: hidden; }
 .dbg-fx-name { flex: 0 0 170px; text-align: center; overflow: hidden; }
 .dbg-fx-p { flex: 0 0 44px; }
 .dbg-fx-wait { flex: 0 0 96px; }

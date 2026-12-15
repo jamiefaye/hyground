@@ -11,6 +11,8 @@
     openGenerator: Function,   // shows and hides the generator's own box (HydraStage)
   });
   const prefs = useAppStore().prefs;
+  import { transitionNames } from '../stage-fx.js';
+  const fxNames = transitionNames();   // cut, then every transition in the table
 
   // The local asset store (hyv's src/lib/assets.js): the files sketches load, kept in this browser
   import { onBeforeUnmount, onMounted, ref } from 'vue';
@@ -31,7 +33,7 @@
   <div class="settings">
     <h4>Stage</h4>
     <label title="Transitions between scenes: a key scene arrives by the transition set on it in the film strip (the box at its top left); one that is not key plays over what is running. Needs WebGPU"><input v-model="props.params.fx" type="checkbox"> Fx</label>
-    <label title="With Fx on: how a key scene arrives when it has no transition of its own">&nbsp;&nbsp;key scenes by <select v-model="prefs.fxDefault"><option value="dissolve">dissolve</option><option value="cut">cut</option></select></label>
+    <label title="With Fx on: how a key scene arrives when it has no transition of its own">&nbsp;&nbsp;key scenes by <select v-model="prefs.fxDefault"><option v-for="n in fxNames" :key="n" :value="n">{{ n }}</option></select></label>
     <label title="The stage draws with WebGPU (on unless this machine has none). Untick for WebGL, to check an issue; Fx needs WebGPU"><input v-model="props.params.wgsl" type="checkbox"> WebGPU</label>
     <label title="Core renderer interface (plugin architecture)"><input v-model="props.params.useCoreRenderer" type="checkbox"> Core</label>
     <label title="Quad rendering"><input v-model="props.params.quad" type="checkbox"> Quad</label>

@@ -56,7 +56,25 @@ export function describe (st) {
 // ---- the built-in transitions (step 3 of the plan adds the rest; these are the text a show could carry)
 
 export const DISSOLVE = { name: 'dissolve', dur: 0.5, text: 'src(A).blend(B, p).out()' }
-export const TRANSITIONS = { dissolve: DISSOLVE }
+
+// A matte in M (white where B shows), then A and B mixed by it. M is read a frame late, as any
+// output reads another, which the warm-up before a transition is shown allows for. A chain that
+// adds ends in opaque(): add() sums alpha too, and a float stage would show the sum as light.
+const byMatte = matte => `${matte}.opaque().out(M)\nsrc(A).mult(src(M).invert()).add(src(B).mult(src(M))).opaque().out()`
+
+/** dip: A down to black, then B up from it. */
+export const DIP = { name: 'dip', dur: 1, text: 'src(A).blend(B, () => (p < 0.5 ? 0 : 1)).color(() => Math.abs(1 - 2 * p), () => Math.abs(1 - 2 * p), () => Math.abs(1 - 2 * p)).out()' }
+/** wipe: B comes across from the left behind a soft edge. */
+export const WIPE = { name: 'wipe', dur: 0.7, text: byMatte('gradient(0).r().invert().thresh(() => 1.04 - p * 1.08, 0.02)') }
+/** iris: B opens from the middle in a circle (round on any screen shape). */
+export const IRIS = { name: 'iris', dur: 0.8, text: byMatte('shape(64, () => p * 2.2, 0.03).scale(1, () => height / width)') }
+/** push: B comes in from the right and pushes A out to the left. (p is given as it is: `() => p` would
+ *  hand back the param and not its number; `() => p - 1` is a number because the sum asks for one.) */
+export const PUSH = { name: 'push', dur: 0.6, text: 'srcb(A).offset(p, 0).add(srcb(B).offset(() => p - 1, 0)).opaque().out()' }
+/** luma: B comes through A's brightest parts first, the dark ones last. */
+export const LUMA = { name: 'luma', dur: 1, text: byMatte('src(A).thresh(() => 1.05 - p * 1.1, 0.05)') }
+
+export const TRANSITIONS = { dissolve: DISSOLVE, dip: DIP, wipe: WIPE, iris: IRIS, push: PUSH, luma: LUMA }
 /** The names a scene can be given, in the order a list shows them: a cut, then the transitions. */
 export const transitionNames = () => ['cut', ...Object.keys(TRANSITIONS)]
 

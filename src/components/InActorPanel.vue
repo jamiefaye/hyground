@@ -137,7 +137,7 @@ function take () {
 function keepSketch () {
 	const i = state.playerIndex; const scene = state.playA[i];
 	const last = state.recordA[state.recordA.length - 1];
-	if (!scene || !last || last.sketch === scene.sketch) { stripNote.value = scene ? 'the scene that is up is what is on screen: nothing to keep' : 'no scene of the show is up'; return; }
+	if (!scene || !last || last.sketch === scene.sketch) { stripNote.value = scene ? 'nothing to keep: what is on screen is the scene as the show has it. An edit has to run on the stage first (Send, or Mod-Enter in the live editor)' : 'no scene of the show is up'; return; }
 	const list = state.playA.map((sc, k) => (k === i ? { ...sc, sketch: last.sketch } : sc));
 	player.edit(list, view);
 	if (strip && side.value === 'show') strip.setScenes(list, { fit: false });
