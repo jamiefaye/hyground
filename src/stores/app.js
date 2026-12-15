@@ -7,6 +7,12 @@ export const useAppStore = defineStore('app', {
     // What the stage in this page draws with: true WebGPU, false WebGL, null when there is no stage
     // here or it has not said yet. The edit monitors follow it, so a monitor shows what the stage will
     stageGpu: null,
+    // The sketch bank's editors, kept here so the bank is as it was when its window is closed and
+    // opened again: each editor's text and the sketch its monitor was showing. For as long as the
+    // page is; what an editor had beyond that (its undo, a parm under way, a show of its own) goes
+    // with the window
+    bank: [{ id: 0, text: '', shown: '' }],
+    bankNext: 1,
     // Editor preferences (the settings panel edits them; Editors and the live view read them)
     prefs: {
       monitors: true,       // a monitor Hydra beside each editor

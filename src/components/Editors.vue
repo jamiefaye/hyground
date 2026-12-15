@@ -1,6 +1,5 @@
 <script setup lang="ts">
 
-  import { ref } from 'vue';
   import EditorView from './EditorView.vue';
   import { useAppStore } from '@/stores/app';
 
@@ -10,19 +9,24 @@
   const appStore = useAppStore();
   const prefs = appStore.prefs;
 
-  let elkey = 0;
-  const edList = ref([elkey++]);
+  // the editors are the app's (appStore.bank), not this component's: closing the bank's window
+  // unmakes this, and opening it again finds each editor's text and its monitor's sketch
+  const edList = appStore.bank;
 
   function addEd () {
-    edList.value.push(elkey++);
+    edList.push({ id: appStore.bankNext++, text: '', shown: '' });
   }
 
 </script>
 
 <template>
-  <template v-for="(item, index) in edList" :key="item">
+  <template v-for="(item, index) in edList" :key="item.id">
     <EditorView
       :index="index"
+      :text="item.text"
+      :shown="item.shown"
+      @text-changed="t => { item.text = t; }"
+      @shown="t => { item.shown = t; }"
       :limit="prefs.limitHeight"
       :show-vid="prefs.monitors"
       :auto-stage="prefs.autoStage"

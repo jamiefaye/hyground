@@ -8,7 +8,7 @@
   import examples from '../examples.json';
   import { Mutator } from '../Mutator.js';
   import { morphSteps } from '../morph-steps.js';
-  import { describeControls, formatValue, parmSketch, touchParm } from '../Parm.js';
+  import { describeControls, formatValue, isParmed, parmSketch, touchParm } from '../Parm.js';
   import { bakeSketch, BEATS, ingest, orphanPrelude, remembers, splitBaked, STEPS } from '../gesture.js';
   import { portal } from 'hydra-synth/src/lib/windows.js';
   import { beatsRuler, createTimeline, fromPairs, secondsRuler, toPairs, trim } from 'strips';
@@ -33,11 +33,14 @@
     stage: Function,
     renderer: Object,
     text: String,
+    // In the sketch bank: the sketch this editor's monitor was showing when the bank's window was
+    // last open, shown again when it is made (not sent to the stage); `shown` is emitted as it changes
+    shown: String,
     // On the stage: the stage's InAct player, which this view's film panel shows in place of one of
     // its own. The stage hears what runs there and records it, so this view does not.
     player: Object,
   });
-  const emit = defineEmits(['hide', 'focusChanged', 'textChanged']);
+  const emit = defineEmits(['hide', 'focusChanged', 'textChanged', 'shown']);
   // (the stage's text is the parmed code while a parm runs: the editor keeps the sketch as written)
   watch(() => props.text, t => { if (typeof t === 'string' && t !== nextSketch.value && !(parmed.value && t === parmed.value.code)) nextSketch.value = t; });
   const renderer = () => props.renderer || hydraRenderer;
@@ -57,7 +60,9 @@
     }
   };
 
-  const sketch = ref('');
+  const sketch = ref(typeof props.shown === 'string' ? props.shown : '');
+  // what the monitor shows is remembered by the bank; not a parmed sketch's code, which is nothing without its knobs
+  watch(sketch, t => { if (!isParmed(t)) emit('shown', t); });
   const nextSketch = ref(typeof props.text === 'string' ? props.text : '');   // an editor opened over a sketch already playing starts with it
   const title = ref('');
   const mutator = new Mutator;

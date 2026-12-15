@@ -134,7 +134,9 @@ export async function createStageFx ({ comp, makeScene, hushFor = () => false, o
 
   // A scene's picture is the output it chose with render(o1), o0 unless it said; read each frame, so it follows
   const shown = h => h.output || h.o[0]
-  const picture = i => ({ getTexture: () => shown(scenes[i]).getTexture() }) // all src() asks of its argument
+  // all src() asks of its argument, and isOutput so it is read as an output is: on WebGPU those are read
+  // with y turned over, and without the mark A and B stood on their heads for the length of every transition
+  const picture = i => ({ isOutput: true, getTexture: () => shown(scenes[i]).getTexture() })
   const building = h => !!(h.building && h.building())
   const safely = (what, fn) => { try { return fn() } catch (err) { console.warn(`fx: ${what}:`, err) } }
   const tellCurrent = () => { const h = scenes[newest(st)]; if (h !== current) { current = h; safely('onCurrent', () => onCurrent(h)) } }
