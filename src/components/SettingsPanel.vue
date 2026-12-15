@@ -7,6 +7,7 @@
   const props = defineProps({
     params: Object,
     syphonAvailable: Boolean,
+    openDebug: Function,       // shows and hides the debug window (HydraStage)
     openGenerator: Function,   // shows and hides the generator's own box (HydraStage)
   });
   const prefs = useAppStore().prefs;
@@ -35,6 +36,7 @@
     <label title="Core renderer interface (plugin architecture)"><input v-model="props.params.useCoreRenderer" type="checkbox"> Core</label>
     <label title="Quad rendering"><input v-model="props.params.quad" type="checkbox"> Quad</label>
     <label v-if="props.syphonAvailable" title="Output to Syphon"><input v-model="props.params.syphon" type="checkbox"> Syphon</label>
+    <button class="settings-button" title="A window that shows what the stage's runtimes are doing: each Hydra's outputs as small pictures, the transition in flight, clocks, cues, the parm's knobs, frame times and the log" @click="props.openDebug && props.openDebug()">Debug…</button>
     <h4>Controller</h4>
     <label title="Parm puts knobs on the controller's faders too, faders first (the XL3: 1-8 on the faders, then the encoders); off, only named constants (let x = ...) go to a fader"><input v-model="prefs.parmFaders" type="checkbox"> Parm faders</label>
     <h4 title="Pictures, video and models kept in this browser, so sketches load them without the network. A sketch names one by its file name, or by a URL ending in it. Drop files anywhere on the page to add them">Assets</h4>

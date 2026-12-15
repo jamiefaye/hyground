@@ -229,7 +229,10 @@ export async function createStageFx ({ comp, makeScene, hushFor = () => false, o
     /** Both scene Hydras (for the rate, a halt, a resize). */
     hydras: () => scenes.slice(),
     state: () => describe(st),
-    raw: () => ({ on: st.on, flight: st.flight ? { to: st.flight.to, phase: st.flight.phase, t: st.flight.t } : null }),
+    raw: () => {
+      const f = st.flight
+      return { on: st.on, flight: f ? { to: f.to, phase: f.phase, t: f.t, name: f.fx ? f.fx.name : '', dur: f.phase === 'run' ? f.dur : (f.fx ? f.fx.dur : 0), p: f.p ? Number(f.p.value) : 0, waited: f.waited } : null }
+    },
     resize (w, h) { for (const s of scenes) safely('resize', () => s.setResolution && s.setResolution(w, h)) },
     /** The canvas goes back to the compositor's own Hydra; the scene Hydras are destroyed. */
     dispose () {

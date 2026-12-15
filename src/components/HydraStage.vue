@@ -6,6 +6,7 @@
   import Editors from './Editors.vue'
   import EditorView from './EditorView.vue';
   import SettingsPanel from './SettingsPanel.vue';
+  import StageDebug from './StageDebug.vue';
   import GenPanel from './GenPanel.vue';
   import { RandomHydra } from '../RandomHydra.js';
   import { useAppStore } from '@/stores/app';
@@ -13,6 +14,7 @@
   import { installParm, isParmed, touchParm } from '../Parm.js';
   import { createInActPlayer, newInfo } from '../inact-player.js';
   import { arrival, createStageFx, transitionFor } from '../stage-fx.js';
+  import { createMeter, stageFacts } from '../stage-debug.js';
   const props = defineProps({
     show: Boolean,
     // from the page: fullscreen and help, shown at the end of the stage's row now the app bar is gone
@@ -106,6 +108,21 @@
     p.onClose(() => { settingsRoot.value = null; settingsPortal = null; });
     settingsRoot.value = p.root;
   }
+  // ---- debug: what the runtimes are doing, in a window of its own (settings > Debug…; StageDebug.vue).
+  // A reading only. The meter counts the stage's frames whether or not the window is open (two numbers a frame).
+  const debugRoot = ref<HTMLElement | null>(null);
+  let debugPortal: any = null;
+  const debugMeter = createMeter();
+  const debugSources = () => ({ fx, canvas: hydraRenderer, player: stagePlayer, parm: (window as any).parm, meter: debugMeter, sketch: fxSketch.value });
+  async function toggleDebug () {
+    if (debugPortal && !debugPortal.closed) { debugPortal.close(); return; }
+    const p = await portal('hyg-debug', { role: 'panel', title: 'Hydra debug', width: 860, height: 900, minInnerHeight: 200, boxStyle: 'position: fixed; left: 8px; bottom: 8px; width: 820px; max-width: calc(100vw - 16px); height: 70vh; overflow: auto; z-index: 1500; border: 1px solid #555; box-sizing: border-box;' });
+    if (!p) return;
+    debugPortal = p;
+    p.onClose(() => { debugRoot.value = null; debugPortal = null; });
+    debugRoot.value = p.root;
+  }
+  (window as any).hygDebug = { open: toggleDebug, facts: () => stageFacts(debugSources()) };
   // ---- the generator's settings: a box of its own beside the settings box (settings > Generator settings…),
   // editing the app's one set (appStore.gen); the RandomHydra here only lists the sources and functions
   const generatorRoot = ref<HTMLElement | null>(null);
@@ -156,7 +173,7 @@
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'k' || e.key === 'K')) { e.preventDefault(); toggleKnobs(); }
   };
   onMounted(() => document.addEventListener('keydown', stageKeys));
-  onBeforeUnmount(() => { document.removeEventListener('keydown', stageKeys); if (editorsPortal && !editorsPortal.closed) editorsPortal.close(); });
+  onBeforeUnmount(() => { document.removeEventListener('keydown', stageKeys); if (editorsPortal && !editorsPortal.closed) editorsPortal.close(); if (debugPortal && !debugPortal.closed) debugPortal.close(); });
 
   // Syphon output state
   const syphonAvailable = ref(false);
@@ -444,6 +461,7 @@
     });
     if (hydraRenderer !== comp || !panelParams.fx) { made.dispose(); return; }   // overtaken while it was made
     fx = made; fxOver = comp;
+    debugMeter.reset();
     (window as any).hygFx = { state: () => (fx ? fx.state() : 'off'), raw: () => (fx ? fx.raw() : null) };
     applyRate();
     stopAnimationLoops();
@@ -461,6 +479,7 @@
       const dt = now - lastTime;
       lastTime = now;
       if (fx) fx.tick(dt);     // the scenes in play, then the compositor
+      debugMeter.frame(dt, performance.now() - now);
       publishToSyphon();
       fxLoopId = requestAnimationFrame(frame);
     }
@@ -477,6 +496,7 @@
     while (detachScenes.length) { try { detachScenes.pop()(); } catch (e) { /* gone already */ } }
     fx.dispose();
     fx = null; fxOver = null;
+    debugMeter.reset();
     stageRenderer.value = hydraRenderer;
     fxActiveRef.value = false;      // the canvas Hydra ticks itself again and takes the sketch that is up
     if (syphonActive.value) startSyphonLoop();
@@ -617,7 +637,10 @@
       <div class="v-application v-theme--light editors-popup"><Editors /></div>
     </Teleport>
     <Teleport v-if="settingsRoot" :to="settingsRoot">
-      <SettingsPanel :open-generator="toggleGenerator" :params="panelParams" :syphon-available="syphonAvailable" />
+      <SettingsPanel :open-debug="toggleDebug" :open-generator="toggleGenerator" :params="panelParams" :syphon-available="syphonAvailable" />
+    </Teleport>
+    <Teleport v-if="debugRoot" :to="debugRoot">
+      <StageDebug :sources="debugSources" />
     </Teleport>
     <Teleport v-if="generatorRoot" :to="generatorRoot">
       <div class="v-application v-theme--light editors-popup"><h4 class="generator-title">Generator</h4><GenPanel :obj="generatorLists" :state="appStore.gen" /></div>
