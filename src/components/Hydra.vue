@@ -1,6 +1,8 @@
 
 <script setup lang="ts">
 import { installParm, isParmed } from '../Parm.js';
+import { pageLedger } from '../ledger.js';
+const ledger = pageLedger();
 import { useAppStore } from '@/stores/app';
   import {onMounted, onBeforeUnmount, Ref, ref, watch, computed} from "vue";
   import { useToastStore } from '@/stores/toast'
@@ -21,7 +23,8 @@ import { useAppStore } from '@/stores/app';
   	fillContainer: Boolean,  // If true, canvas fills container via CSS (for stage)
   	useCoreRenderer: Boolean,  // If true, use core hydra-synth + install() instead of standalone createHydra
   	makeGlobal: { type: Boolean, default: true },  // Whether to expose Hydra functions globally (required for sandbox eval)
-  	numOutputs: { type: Number, default: 4 },  // Number of output buffers (o0..oN-1); render() tiles them all
+  	numOutputs: { type: Number, default: 4 },
+  	ledger: { type: String, default: 'monitors' },  // whose time this Hydra's frames are counted as (src/ledger.js)  // Number of output buffers (o0..oN-1); render() tiles them all
 	});
 
 const canvasElement: Ref<HTMLCanvasElement | undefined> = ref();
@@ -94,7 +97,7 @@ function animationTick() {
 	const dt = lastTickAt ? now - lastTickAt : frameTime;
 	lastTickAt = now;
 	if (h) {
-		h.tick(dt);
+		ledger.tick(h, props.ledger, dt);
 	}
 }
 

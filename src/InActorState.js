@@ -14,6 +14,18 @@ function beep ()
 }
 
 
+/**
+ * Beats left as a countdown, in decimal as a time in beats is typed (`2.5b`), stepping by
+ * sixteenths: -3.50b -3.25b -3.00b -2.75b ... -0.25b, then ` 0.00b`. A sixteenth begun counts.
+ * The b says it is beats (a scene in seconds counts in seconds and tenths, with none).
+ */
+export function beatCount (beats)
+{
+  const n = Math.ceil(Math.max(0, beats) * 4 - 1e-6)     // sixteenths to go
+  return (n > 0 ? '-' : ' ') + (n / 4).toFixed(2) + 'b'
+}
+
+
 class InActorState {
   constructor (updateText, statusObj) {
     this.playA = []
@@ -90,6 +102,8 @@ class InActorState {
     outA.push(text);
     const code = outA.join('');
     this.pushSketch(code, how);
+    // a sketch is up on a Hydra: whoever wants to know (its picture is taken: picon-capture.js)
+    if (this.onShown) { try { this.onShown(hydraRenderer, text, code) } catch (err) { console.warn('[inact] onShown', err) } }
   }
 
   doClear (e)
@@ -326,6 +340,7 @@ class InActorState {
     // (standing still, rate 0, it shows the show time left)
     const wall = ms => (this.rate > 0 ? ms / this.rate : ms)
     let tMinus
+    let beatsLeft        // a scene counted in beats counts down in beats (and not during a hold, which is seconds)
     if (this.realTimePlayback)
     {
       // a hold in force shows in the countdown before the timer comes round to it
@@ -333,11 +348,15 @@ class InActorState {
       const held = this.holdRemaining() * 1000
       this.statusObj.holding = this.holding === true || held > left
       tMinus = -Math.max(left, held)
+      if (this.activeBeats && !(held > left)) beatsLeft = this.beats.left(this.activeBeats)
     } else {
       // paused: the time the sketch has left, standing still (0.0 with no sketch of the player's up)
       this.statusObj.holding = false
       tMinus = -wall(this.pausedLeft || 0)
+      if (this.pausedLeft !== undefined && this.pausedBeats !== undefined) beatsLeft = this.pausedBeats
     }
+    this.statusObj.countBeats = beatsLeft !== undefined
+    if (beatsLeft !== undefined) { this.statusObj.countdown = beatCount(beatsLeft); return }
     if (tMinus > 0) tMinus = 0;
     const tPlus = Math.abs(tMinus);
     let timeAsString = '';
@@ -354,7 +373,7 @@ class InActorState {
   {
     if (this.countDownIntervalObject === undefined)
     {
-      this.countDownIntervalObject = setInterval(this.updateCountDownClock, 100)
+      this.countDownIntervalObject = setInterval(this.updateCountDownClock, 50)   // a sixteenth at 120 bpm is 125 ms
     }
   }
 

@@ -1,6 +1,6 @@
 import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { InActorState } from './InActorState.js';
+import { beatCount, InActorState } from './InActorState.js';
 
 const load = text => { const st = new InActorState(() => {}, {}); st.loadPlayer(text); return st.playA; };
 
@@ -277,7 +277,7 @@ test('times in beats: scenes, cues and a transition go by the tempo, and follow 
   bpm = 120;
   tick(1000); st.doPlay();                            // paused with 6 of A's 8 beats left
   tick(60000); assert.equal(shown.length, 4);
-  const left = -Number(info.countdown);               // about 3 s: 6 beats, less what it takes A to end on a beat
+  const left = -parseFloat(info.countdown) * 0.5;     // beats, in seconds at 120: about 6 beats, less what it takes A to end on a beat
   assert.ok(left > 2.5 && left < 3.5, info.countdown);
   st.doPlay(); tick(left * 1000 - 300); assert.equal(shown.length, 4);
   tick(600); assert.equal(shown.length, 5);
@@ -309,6 +309,28 @@ test('times in beats: a song\'s beat is the count, whole beats end on a beat, an
   tick(1000); st.setList([{ ...st.playA[0], dur: 2 }, st.playA[1], st.playA[2]]);
   tick(600); assert.equal(shown.length, 4);
   tick(400); assert.equal(shown.length, 5);           // on the beat two after the one it began on
+  st.dispose();
+  mock.timers.reset();
+});
+
+test('a scene in beats counts down in beats, by sixteenths; one in seconds in tenths as ever', () => {
+  assert.deepEqual([3.5, 3.25, 3.0, 2.75, 0.3, 0.25, 0.01, 0, -1].map(beatCount), ['-3.50b', '-3.25b', '-3.00b', '-2.75b', '-0.50b', '-0.25b', '-0.25b', ' 0.00b', ' 0.00b']);
+  assert.equal(beatCount(16), '-16.00b');
+  mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 3_000_000 });
+  const info = { defaultDur: 2, maxDur: 0, holdDur: 0 };
+  const st = new InActorState(() => {}, info);
+  st.clock = () => ({ bpm: 60, beat: (Date.now() - 3_000_000) / 1000, song: true });
+  st.loadPlayer('//+ 4b\nA\n\n\n\n//+ 3\nB\n');
+  st.doPlay();
+  const tick = ms => mock.timers.tick(ms);
+  tick(100); assert.equal(info.countdown, '-4.00b'); assert.equal(info.countBeats, true);
+  tick(500); assert.equal(info.countdown, '-3.50b');
+  tick(300); assert.equal(info.countdown, '-3.25b');
+  tick(200); assert.equal(info.countdown, '-3.00b');
+  st.doPlay(); assert.equal(info.countdown, '-3.00b');           // paused: it stands, still in beats
+  st.doPlay(); tick(2800); assert.equal(info.countdown, '-0.25b');
+  for (let i = 0; i < 6; i++) tick(100);
+  assert.equal(info.countBeats, false); assert.match(info.countdown, /^-2\.[5-7]$/);   // B: seconds and tenths
   st.dispose();
   mock.timers.reset();
 });

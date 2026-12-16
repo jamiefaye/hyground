@@ -6,6 +6,7 @@
   import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
   import { bytesText, createLogTap, secs, stageFacts } from '../stage-debug.js';
   import { createPictures } from '../stage-debug-pictures.js';
+  import { ledgerText, pageLedger } from '../ledger.js';
 
   const props = defineProps({
     // () => { fx, canvas, player, parm, meter, sketch }: the stage's own things, asked for at each reading
@@ -21,6 +22,51 @@
   const note = ref('');
   const root = ref(null);
   const logBox = ref(null);
+  // the ledger (src/ledger.js): where each frame went, counted only while this window is open
+  const ledger = pageLedger();
+  const spent = shallowRef(null);
+  const graph = ref(null);
+  const GROUPS = { stage: '#f9c', monitors: '#9cc7ff', picons: '#7fd18a', strips: '#f2b84b', debug: '#7f858d' };
+  const colourOf = g => GROUPS[g] || '#c9a6ff';
+  const GPU = '#ff8a80';
+  // Every frame a column: the main thread's time stacked by who spent it, the stage's at the foot;
+  // the white line is the frame itself (flat on the period when nothing is late), the red one the
+  // longest wait for the GPU. The scale is two frame periods.
+  function drawGraph (r) {
+    const el = graph.value;
+    if (!el || !r) return;
+    const win = el.ownerDocument.defaultView || window;
+    const dpr = win.devicePixelRatio || 1;
+    const W = el.clientWidth; const H = el.clientHeight;
+    if (!(W > 0 && H > 0)) return;
+    if (el.width !== Math.round(W * dpr) || el.height !== Math.round(H * dpr)) { el.width = Math.round(W * dpr); el.height = Math.round(H * dpr); }
+    const c = el.getContext('2d');
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c.fillStyle = '#0e0f11'; c.fillRect(0, 0, W, H);
+    const top = r.period * 2; const y = ms => H - Math.min(1, ms / top) * H;
+    const n = 240; const cw = W / n; const x0 = (n - r.frames) * cw;
+    const cpu = r.rows.filter(x => x.kind === 'cpu'); const gpu = r.rows.filter(x => x.kind === 'gpu');
+    for (let i = 0; i < r.frames; i++) {
+      let at = 0;
+      for (const row of cpu) {
+        const v = row.hist[i] || 0;
+        if (!(v > 0)) continue;
+        c.fillStyle = colourOf(row.group);
+        c.fillRect(x0 + i * cw, y(at + v), Math.max(1, cw - 0.5), y(at) - y(at + v));
+        at += v;
+      }
+    }
+    const line = (colour, valueAt) => {
+      c.strokeStyle = colour; c.lineWidth = 1; c.beginPath();
+      for (let i = 0; i < r.frames; i++) { const px = x0 + (i + 0.5) * cw; const py = y(valueAt(i)); if (i) c.lineTo(px, py); else c.moveTo(px, py); }
+      c.stroke();
+    };
+    c.fillStyle = 'rgba(255,255,255,0.35)'; c.fillRect(0, Math.round(y(r.period)), W, 1);
+    if (gpu.length) line(GPU, i => Math.max(...gpu.map(g => g.hist[i] || 0)));
+    line('#fff', i => r.dts[i] || 0);
+    c.fillStyle = '#7f858d'; c.font = '10px ui-monospace, Menlo, monospace'; c.textBaseline = 'top';
+    c.fillText(`${top.toFixed(1)} ms`, 3, 2); c.fillText(`${r.period.toFixed(1)} ms: one frame`, 3, y(r.period) + 2);
+  }
 
   let tap = null; let timer = null; let raf = 0; let lastFrame = 0;
   let pictures = null; let picturesDevice = null;
@@ -62,18 +108,22 @@
       }
     }
     try { drawPictures(env); } catch (e) { /* a picture never stops a reading */ }
+    try { spent.value = ledger.read(); drawGraph(spent.value); } catch (e) { /* nor a graph */ }
   }
+  const timedReading = () => ledger.time('debug', reading);    // this window's own cost is in its own count
 
   // with no compositor nothing of the stage's own counts frames: this window's opener does, here
   function frame (now) {
     try { const env = props.sources() || {}; if (!env.fx && env.meter && lastFrame) env.meter.frame(now - lastFrame); } catch (e) { /* */ }
+    if (lastFrame) ledger.frame(now - lastFrame);
     lastFrame = now;
     raf = requestAnimationFrame(frame);
   }
 
   onMounted(() => {
     tap = createLogTap(console, { skip: /^hydra-/ });   // not the extension's install lines, seven a Hydra
-    timer = setInterval(reading, EVERY);
+    ledger.start();
+    timer = setInterval(timedReading, EVERY);
     raf = requestAnimationFrame(frame);
     reading();
   });
@@ -81,6 +131,7 @@
     if (timer) clearInterval(timer);
     if (raf) cancelAnimationFrame(raf);
     if (tap) tap.stop();
+    ledger.stop();
     if (pictures) pictures.dispose();
   });
 
@@ -103,7 +154,7 @@
 
   // the whole reading and the log as text, to paste somewhere
   async function copy (e) {
-    const text = `${JSON.stringify(facts.value, null, 1)}\n\n${(tap ? tap.lines : []).map(l => `${clock(l.t)} ${l.level === 'log' ? '' : `${l.level.toUpperCase()} `}${l.text}`).join('\n')}\n`;
+    const text = `${JSON.stringify(facts.value, null, 1)}\n\n${ledgerText(spent.value)}\n\n${(tap ? tap.lines : []).map(l => `${clock(l.t)} ${l.level === 'log' ? '' : `${l.level.toUpperCase()} `}${l.text}`).join('\n')}\n`;
     const win = (e && e.view) || window;
     try { await win.navigator.clipboard.writeText(text); note.value = 'copied'; } catch (err) { console.log(text); note.value = 'in the console (the clipboard said no)'; }
     setTimeout(() => { note.value = ''; }, 2500);
@@ -170,6 +221,24 @@
           <span v-if="!h.cues.length && !h.players.length" class="dim">nothing playing, no cues</span>
           <span v-if="h.players.length" title="Series being played now">{{ h.players.length }} playing<template v-for="(p, i) in h.players.slice(0, 6)" :key="i"> · {{ secs(p.value) }}{{ p.loop ? ' ↻' : '' }}</template><template v-if="h.players.length > 6"> …</template></span>
           <span v-for="c in h.cues" :key="c.n" class="dbg-pill" :class="{ lit: c.state === 'playing', wait: c.state === 'waiting' }" :title="`cue ${c.n}: pressed ${c.presses} times${c.words ? ' · ' + c.words : ''}`">cue {{ c.n }}{{ c.state ? ' ' + c.state : '' }}{{ c.words ? ' · ' + c.words : '' }}</span>
+        </div>
+      </div>
+
+      <div class="dbg-ledger">
+        <div class="dbg-ledger-head">
+          <b>ledger</b>
+          <template v-if="spent && spent.frames">
+            <span :class="{ bad: spent.head < spent.period * 0.2 }" title="The main thread's time in a frame, everything counted here together, against the display's frame period. What the browser itself does (compositing, drawing 2D canvases, decoding) is not in it">main thread {{ spent.cpu.toFixed(1) }} of {{ spent.period.toFixed(1) }} ms · {{ (spent.cpu / spent.period * 100).toFixed(0) }}% · {{ spent.head.toFixed(1) }} ms to spare</span>
+            <span :class="{ bad: spent.late }" title="Frames that came more than half a period late, of the frames counted">{{ spent.late }} late of {{ spent.frames }}</span>
+          </template>
+          <span class="dim">a column a frame · white: the frame · <i :style="{ color: GPU }">red</i>: the wait for the GPU · scale two frames</span>
+        </div>
+        <canvas ref="graph" class="dbg-graph" />
+        <div v-if="spent" class="dbg-ledger-rows">
+          <span v-for="r in spent.rows" :key="r.name" :title="r.kind === 'gpu' ? 'From this Hydra\'s submit until its device had finished everything queued: how far behind the GPU is, other Hydras on the device included. Not a share of the frame, and not added up' : 'Time on the main thread in a frame: the mean, the worst, and the mean as a part of the frame period'">
+            <i class="dbg-sw" :style="{ background: r.kind === 'gpu' ? GPU : colourOf(r.group) }" />{{ r.name }} <em>{{ r.mean.toFixed(2) }}</em> <span class="dim">worst {{ r.worst.toFixed(1) }}{{ r.kind === 'cpu' ? ` · ${(r.share * 100).toFixed(0)}%` : '' }}</span>
+          </span>
+          <span v-if="!spent.rows.length" class="dim">nothing counted yet</span>
         </div>
       </div>
 
@@ -246,6 +315,13 @@
 .dbg-out canvas { display: block; width: 100%; height: auto; background: #000; }
 .dbg-out-line { display: flex; flex-wrap: nowrap; overflow: hidden; white-space: nowrap; gap: 0 8px; }
 .dbg-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.dbg-ledger { border: 1px solid #33373d; border-radius: 4px; padding: 4px 6px; display: flex; flex-direction: column; gap: 3px; flex: 0 0 auto; }
+.dbg-ledger-head { display: flex; flex-wrap: nowrap; gap: 0 12px; height: 18px; overflow: hidden; white-space: nowrap; }
+.dbg-ledger-head i { font-style: normal; }
+.dbg-graph { display: block; width: 100%; height: 110px; }
+.dbg-ledger-rows { display: flex; flex-wrap: wrap; gap: 1px 16px; min-height: 18px; }
+.dbg-ledger-rows em { font-style: normal; color: #fff; }
+.dbg-sw { display: inline-block; width: 8px; height: 8px; margin-right: 4px; border-radius: 1px; }
 .dbg-box { border: 1px solid #33373d; border-radius: 4px; padding: 3px 6px; flex: 1 1 auto; }
 .dbg-parm span i { font-style: normal; color: #9cc7ff; }
 .dbg-log { flex: 1 1 120px; min-height: 120px; overflow: auto; border: 1px solid #33373d; border-radius: 4px; padding: 3px 6px; white-space: pre-wrap; word-break: break-word; }

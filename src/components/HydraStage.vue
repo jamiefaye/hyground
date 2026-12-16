@@ -15,6 +15,8 @@
   import { createInActPlayer, newInfo } from '../inact-player.js';
   import { arrival, createStageFx, transitionFor } from '../stage-fx.js';
   import { createMeter, stageFacts } from '../stage-debug.js';
+  import { pageLedger } from '../ledger.js';
+  const ledger = pageLedger();
   const props = defineProps({
     show: Boolean,
     // from the page: fullscreen and help, shown at the end of the stage's row now the app bar is gone
@@ -479,9 +481,15 @@
       const now = performance.now();
       const dt = now - lastTime;
       lastTime = now;
-      if (fx) fx.tick(dt);     // the scenes in play, then the compositor
-      debugMeter.frame(dt, performance.now() - now);
-      publishToSyphon();
+      if (fx) {
+        // the ledger: the three ticks together are the stage's, and each Hydra's own frame reports what came after
+        ledger.watch(hydraRenderer, 'stage comp'); fx.hydras().forEach((h, i) => ledger.watch(h, `stage ${'ab'[i]}`));
+        fx.tick(dt);     // the scenes in play, then the compositor
+      }
+      const cost = performance.now() - now;
+      ledger.add('stage', cost);
+      debugMeter.frame(dt, cost);
+      ledger.time('stage syphon', publishToSyphon);
       fxLoopId = requestAnimationFrame(frame);
     }
     fxLoopId = requestAnimationFrame(frame);
@@ -614,6 +622,7 @@
         :key="keyctr"
         :eval-done="evalDone"
         :external-loop="fxActiveRef"
+        ledger="stage"
         :gpu-device="sharedDeviceRef"
         :height="heightRef"
         :preserve-drawing-buffer="syphonAvailable"

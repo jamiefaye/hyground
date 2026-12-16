@@ -17,6 +17,7 @@
   import InActorPanel from './InActorPanel.vue';
   import { RandomHydra } from '../RandomHydra.js';
   import { useAppStore } from '@/stores/app';
+  import { pageLedger } from '../ledger.js';
 
   const props = defineProps({
     index: Number,
@@ -579,7 +580,7 @@
     nextTick(() => {
       if (!graphEl.value || !graphOpen.value) return;
       const fresh = !timeline;
-      if (!timeline) timeline = createTimeline(graphEl.value, { onEdit: graphEdit, onSelection: (sl) => { graphSel.value = sl; }, tool: graphTool.value });
+      if (!timeline) timeline = createTimeline(graphEl.value, { onDraw: ms => pageLedger().add('strips graph', ms), onEdit: graphEdit, onSelection: (sl) => { graphSel.value = sl; }, tool: graphTool.value });
       window.hygGraph = timeline;   // the graph last drawn, for the console and for tests
       // the same cue again (an edit, an undo): the zoom and scroll stay where they are
       const shown = takes.value.get(shownCue.value);   // stretched to beats: the ruler counts them

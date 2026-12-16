@@ -11,6 +11,9 @@ import { gatherAssets } from 'hydra-synth/src/lib/asset-pack.js';
 import { exportZip, importZip, isZipFile } from '../asset-drop.js';
 import { frameLines } from '../baked-blocks.js';
 import { fxLabel, transitionNames } from '../stage-fx.js';
+import { keyOf, pagePicons } from '../picons.js';
+import { pageLedger } from '../ledger.js';
+const ledger = pageLedger();
 
   const props = defineProps({
   	script: String,
@@ -56,7 +59,26 @@ function frameText (scene) {
 }
 const stripOpen = ref(false);
 const stripEl = ref(null);
-const stripMode = ref(localStorage.getItem('hyg.inact.strip') === 'time' ? 'time' : 'scene');
+const stripMode = ref(['time', 'scene', 'grid'].includes(localStorage.getItem('hyg.inact.strip')) ? localStorage.getItem('hyg.inact.strip') : 'scene');
+// What a frame shows: the sketch's lines, its picon (a small picture taken when it last played:
+// picons.js), the lines over the picture, or the picture above and the lines under (taller frames)
+const FRAMES = ['text', 'picture', 'both', 'stack'];
+const stripFrames = ref(FRAMES.includes(localStorage.getItem('hyg.inact.frames')) ? localStorage.getItem('hyg.inact.frames') : 'text');
+const frameHeightFor = what => (what === 'stack' ? 184 : 96);
+const picons = pagePicons();
+const keys = new Map();   // a sketch's text -> its picon's key (the hash is not worked out every frame)
+function piconOf (scene) {
+	const s = scene.sketch || '';
+	let k = keys.get(s);
+	if (k === undefined) { if (keys.size > 2000) keys.clear(); k = keyOf(s); keys.set(s, k); }
+	return picons.get(k);
+}
+const piconsOff = picons.onChange(() => { if (strip) strip.invalidate(); });
+function setStripFrames (what) {
+	if (!FRAMES.includes(what)) return;
+	stripFrames.value = what; localStorage.setItem('hyg.inact.frames', what);
+	if (strip) { strip.setShow(what); strip.setFrameHeight(frameHeightFor(what)); }
+}
 const stripNote = ref('');
 const stripSel = ref(null);
 let strip = null; let stripFrame = 0;
@@ -311,10 +333,12 @@ const tempoNow = ref(120);
 const selInBeats = ref(false);
 const hasBeats = sc => sc.unit === BEATS || (sc.cues || []).some(c => c.unit === BEATS) || !!(sc.fx && sc.fx.unit === BEATS);
 const hasSeconds = sc => (sc.dur > 0 && sc.unit !== BEATS) || (sc.cues || []).some(c => c.unit !== BEATS) || !!(sc.fx && sc.fx.dur >= 0 && sc.fx.unit !== BEATS);
-const stripUnit = thing => (thing.unit === BEATS ? { per: 60 / state.tempo(), step: 'sketch' in thing ? 1 : 0.25, mark: 'b' } : null);
+// the strip is drawn at a tempo that stands still: a MIDI clock's tempo wavers by a tenth of a bpm
+// from frame to frame, and drawn at that every frame's width (and its picture) wavered with it
+const stripUnit = thing => (thing.unit === BEATS ? { per: 60 / tempoNow.value, step: 'sketch' in thing ? 1 : 0.25, mark: 'b' } : null);
 function syncBeats () {
 	const bpm = state.tempo();
-	if (Math.abs(bpm - tempoNow.value) > 0.25) { tempoNow.value = bpm; if (strip) strip.retime(); }
+	if (Math.abs(bpm - tempoNow.value) > 0.5) { tempoNow.value = Math.round(bpm * 10) / 10; if (strip) strip.retime(); }
 	const sl = stripSel.value;
 	const run = side.value === 'show' && sl && sl.from !== undefined ? state.playA.slice(sl.from, sl.to + 1) : [];
 	const all = run.length > 0 && run.some(hasBeats) && !run.some(hasSeconds);
@@ -402,7 +426,7 @@ const stripRoot = ref(null);
 let stripPortal = null;
 async function detachStrip () {
 	if (stripPortal && !stripPortal.closed) { stripPortal.close(); return; }
-	const p = await portal(`hyg-film-strip${props.source ? '-' + props.source : ''}`, { role: 'panel', title: `Film strip${props.source ? ': ' + props.source : ''}`, width: 1200, height: 240, minInnerHeight: 150, boxStyle: 'position: fixed; left: 8px; right: 8px; bottom: 8px; z-index: 1500; background: #1c1c1c; border: 1px solid #555; box-sizing: border-box;' });
+	const p = await portal(`hyg-film-strip${props.source ? '-' + props.source : ''}`, { role: 'panel', title: `Film strip${props.source ? ': ' + props.source : ''}`, width: 1200, height: stripFrames.value === 'stack' ? 330 : 240, minInnerHeight: stripFrames.value === 'stack' ? 240 : 150, boxStyle: 'position: fixed; left: 8px; right: 8px; bottom: 8px; z-index: 1500; background: #1c1c1c; border: 1px solid #555; box-sizing: border-box;' });
 	if (!p) return;
 	stripPortal = p;
 	if (!p.boxed) {   // a window of its own never scrolls (see the cue graph)
@@ -420,6 +444,12 @@ async function makeStrip () {
 	if (!stripEl.value || strip) return;
 	strip = createFilmstrip(stripEl.value, {
 		mode: stripMode.value,
+		show: stripFrames.value,
+		frameHeight: frameHeightFor(stripFrames.value),
+		picture: piconOf,
+		onDraw: ms => ledger.add('strips film', ms),
+		// the matrix: as many rows as the window it is in has room for (its own window: most of it; at the foot of a page: a few)
+		gridMaxHeight: () => { const w = stripEl.value && stripEl.value.ownerDocument.defaultView; return stripRoot.value && w ? Math.max(150, w.innerHeight - 64) : Math.max(150, Math.min(320, ((w || window).innerHeight || 800) * 0.4)); },
 		defaultDur: state.durOf({}),
 		toText: writeInAct,
 		text: frameText,
@@ -440,7 +470,7 @@ function setStripMode (m) {
 	if (strip) strip.setMode(m);
 }
 // A player of this panel's own goes with it, stopped. One handed in plays on: it is its maker's.
-onBeforeUnmount(() => { closeStrip(); if (stripPortal) stripPortal.close(); unwatch(); if (own) player.dispose(); else liveLog.flush(); });
+onBeforeUnmount(() => { piconsOff(); closeStrip(); if (stripPortal) stripPortal.close(); unwatch(); if (own) player.dispose(); else liveLog.flush(); });
 
 
 </script>
@@ -583,6 +613,13 @@ onBeforeUnmount(() => { closeStrip(); if (stripPortal) stripPortal.close(); unwa
 		</span>
 		<button :class="{ on: stripMode === 'scene' }" title="Every frame the same width: easy to find and move a scene, however short" @click="setStripMode('scene')">by scene</button>
 		<button :class="{ on: stripMode === 'time' }" title="A frame as wide as its scene is long: the pacing, and a scene's right edge can be dragged" @click="setStripMode('time')">by time</button>
+		<button :class="{ on: stripMode === 'grid' }" title="The matrix: every scene a small cell, row after row, to find one and go to it (double-click or Enter). Scenes are selected, moved, copied and deleted here as in a row; cues, a scene's length by its edge and how it arrives are for the rows. − and + make the cells smaller and bigger" @click="setStripMode('grid')">matrix</button>
+		<select :value="stripFrames" class="inact-strip-pick" title="What a frame shows: the sketch's first lines, its picture (taken when it last played, here or on the stage; a sketch not yet played has none and shows its lines), the lines over the picture, or the picture above and the lines under it" @change="setStripFrames($event.target.value)">
+			<option value="text">text</option>
+			<option value="picture">picture</option>
+			<option value="both">both</option>
+			<option value="stack">over/under</option>
+		</select>
 		<button title="Zoom out (also Cmd or Ctrl with the wheel, or a pinch, about the pointer)" @click="strip && strip.zoom(1 / 1.5)">−</button>
 		<button title="Zoom in: wider frames (also Cmd or Ctrl with the wheel, or a pinch, about the pointer); the wheel alone scrolls" @click="strip && strip.zoom(1.5)">+</button>
 		<button title="The whole show in view" @click="strip && strip.zoomFit()">fit</button>

@@ -9,6 +9,7 @@
 // No Vue here: hand in `info` already reactive and the panels follow it.
 import { InActorState } from './InActorState.js'
 import { openLiveLog } from './live-log.js'
+import { pageCapture } from './picon-capture.js'
 
 // holdDur: while playing, a sketch stays this long after the last touch of a parm control (0 = off)
 export const newInfo = () => ({
@@ -50,6 +51,10 @@ export function createInActPlayer ({ update, source = 'page', info = newInfo(), 
     tell('replaced', list)
   }
   state.onLive = entries => { liveLog.write(entries); tell('live', entries) }
+
+  // every sketch that comes up is pictured, a moment later, for the frames that show it (picons.js).
+  // By its text as evaluated and as live keeps it (the two differ only when hyv hands over a preamble)
+  if (win) state.onShown = (hydra, text, code) => { const cap = pageCapture(); cap.shown(hydra, text); if (code !== text) cap.shown(hydra, code) }
 
   liveLog.prune()
   const saveLive = () => { liveLog.flush() }
