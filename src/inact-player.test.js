@@ -65,3 +65,30 @@ test('a disposed player shows nothing more', async () => {
   await new Promise(r => setTimeout(r, 200));
   assert.equal(shown.length, 1);
 });
+
+test('armed, the show goes with the song: Start from the top, Stop pauses, Continue carries on; not armed, nothing', async () => {
+  const { p, shown } = make();
+  const fns = new Set(); const clock = { on: fn => { fns.add(fn); return () => fns.delete(fn); } };
+  const song = type => { for (const fn of [...fns]) fn({ type, source: 'test' }); };
+  const q = createInActPlayer({ update: s => shown.push(s), source: 'test', songClock: () => clock });
+  p.dispose();
+  q.state.loadPlayer(FILE);
+  song('start'); assert.deepEqual(shown, []);                 // nobody is listening
+  assert.equal(await q.arm(true), true);
+  assert.equal(q.info.armed, true); assert.equal(fns.size, 1);
+  song('tempo'); assert.deepEqual(shown, []);
+  song('start'); assert.deepEqual(shown, ['osc(1).out()']); assert.equal(q.info.playing, true);
+  q.state.doStepForward(); assert.equal(shown.length, 2);
+  song('stop'); assert.equal(q.info.playing, false);
+  song('stop'); assert.equal(q.info.playing, false);          // already paused: nothing
+  song('continue'); assert.equal(q.info.playing, true); assert.equal(shown.length, 2);   // where it was
+  song('start'); assert.equal(shown[2], 'osc(1).out()');      // from the top again
+  q.state.doPlay(); assert.equal(q.info.playing, false); assert.equal(q.info.armed, true);   // by hand, still armed
+  await q.arm(false); assert.equal(fns.size, 0);
+  song('start'); assert.equal(shown.length, 3);
+  // an empty show has nothing to start; no clock to hear is said, and it stays armed
+  const none = createInActPlayer({ update: () => {}, source: 'test', songClock: () => null });
+  assert.equal(await none.arm(true), false); assert.equal(none.info.armed, true);
+  await q.arm(true); q.dispose(); assert.equal(fns.size, 0);
+  none.dispose();
+});

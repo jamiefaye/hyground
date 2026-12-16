@@ -2,7 +2,7 @@
 import { createInActPlayer, newInfo } from '../inact-player.js';
 import {ref, type Ref, reactive, onMounted, onBeforeUnmount, nextTick, watch} from "vue"
 import { createFilmstrip } from 'strips';
-import { readPasted, writeInAct } from 'hydra-synth/extensions/inact/inact-format.js';
+import { BEATS, entryInBeats, entryInSeconds, lengthWord, readLength, readPasted, writeInAct } from 'hydra-synth/extensions/inact/inact-format.js';
 import { titleOf } from '../live-log.js';
 import { crunchRun } from '../crunch.js';
 import { portal } from 'hydra-synth/src/lib/windows.js';
@@ -149,7 +149,8 @@ function keepSketch () {
 function crunchSel (asSeries) {
 	const sl = stripSel.value;
 	if (!sl || sl.from === undefined || sl.to === sl.from) { stripNote.value = 'crunch: select the run of scenes to make one (Shift-click)'; return; }
-	const run = state.playA.slice(sl.from, sl.to + 1);
+	// the run's times in seconds: what a series is written in (a scene in beats, at the tempo there is now)
+	const run = state.playA.slice(sl.from, sl.to + 1).map(sc => entryInSeconds(sc, state.tempo()));
 	// a run that changes sketch on the way (another function thrown in) comes back as one scene a sketch
 	const r = crunchRun(run, state.durOf({}), asSeries);
 	if (r.why) { stripNote.value = `not crunched: ${r.why}`; console.log('inact:', stripNote.value); return; }
@@ -184,7 +185,7 @@ function auditionLive (i, e) {
 	state.updateText(sc.sketch, { key: !!sc.key, mark: false, dur: sc.dur, ...(sc.fx ? { fx: sc.fx } : {}) }, e, 'step');   // as it came in then: from a cleared slate, by its transition
 	const bare = !!(e && e.altKey);
 	state.playCues(bare ? null : sc);
-	if (sc.cues && sc.cues.length) { stripNote.value = bare ? 'brought up without its cues (Alt)' : `its cues play: ${sc.cues.map(c => `${c.n} at ${Math.round(c.at * 10) / 10} s`).join(', ')}`; console.log('inact:', stripNote.value); }
+	if (sc.cues && sc.cues.length) { stripNote.value = bare ? 'brought up without its cues (Alt)' : `its cues play: ${sc.cues.map(c => `${c.n} at ${c.unit === BEATS ? lengthWord(c.at, c.unit) : Math.round(c.at * 10) / 10 + ' s'}`).join(', ')}`; console.log('inact:', stripNote.value); }
 }
 
 // ---- how a scene arrives: the box at a key scene's top left, and the list a click on it opens ----
@@ -208,15 +209,15 @@ function openJoin (i, { rect }) {
 	const sl = strip.getSelection();
 	const [from, to] = sl && sl.from !== undefined && i >= sl.from && i <= sl.to ? [sl.from, sl.to] : [i, i];
 	const d = fxDoc(); const w = d.defaultView || window;
-	fxMenu.value = { left: Math.max(4, Math.min(rect.left, w.innerWidth - 230)), bottom: Math.max(4, w.innerHeight - rect.top + 3), from, to, name: (sc.fx && sc.fx.name) || '', dur: sc.fx && sc.fx.dur >= 0 ? String(sc.fx.dur) : '' };
+	fxMenu.value = { left: Math.max(4, Math.min(rect.left, w.innerWidth - 230)), bottom: Math.max(4, w.innerHeight - rect.top + 3), from, to, name: (sc.fx && sc.fx.name) || '', dur: sc.fx && sc.fx.dur >= 0 ? lengthWord(sc.fx.dur, sc.fx.unit) : '' };
 	// a click anywhere else, or Escape, puts it away (the list itself stops its own clicks)
 	setTimeout(() => { if (fxMenu.value) { d.addEventListener('pointerdown', fxAway, true); d.addEventListener('keydown', fxKey, true); } }, 0);
 }
 function setFx (name) {
 	const m = fxMenu.value; if (!m || !strip) return;
-	const dur = m.dur === '' || m.dur === null ? NaN : Number(m.dur);
-	const want = name ? { name, ...(name !== 'cut' && dur >= 0 ? { dur } : {}) } : null;
-	const same = (a, b) => (!a && !b) || (!!a && !!b && a.name === b.name && (a.dur ?? -1) === (b.dur ?? -1));
+	const len = readLength(m.dur);   // seconds, or beats with a b after the number
+	const want = name ? { name, ...(name !== 'cut' && len ? { dur: len.v, ...(len.unit ? { unit: len.unit } : {}) } : {}) } : null;
+	const same = (a, b) => (!a && !b) || (!!a && !!b && a.name === b.name && (a.dur ?? -1) === (b.dur ?? -1) && a.unit === b.unit);
 	const what = m.to > m.from ? `scenes ${m.from} to ${m.to} arrive` : `scene ${m.from} arrives`;
 	strip.change(`${what} by ${want ? fxLabel(want) : 'the default'}`, (sc) => {
 		if (!sc.key || same(sc.fx, want)) return sc;
@@ -242,8 +243,8 @@ function durTarget () {
 function syncDur () {
 	if (durTyping) return;
 	const t = side.value === 'show' ? durTarget() : null;
-	const d = t ? state.playA[t[0]].dur : 0;
-	const text = d > 0 ? String(d) : '';
+	const sc = t ? state.playA[t[0]] : null;
+	const text = sc && sc.dur > 0 ? lengthWord(sc.dur, sc.unit) : '';
 	const who = !t ? '' : t[1] > t[0] ? `scenes ${t[0]} to ${t[1]}` : `scene ${t[0]}`;
 	if (text !== String(durText.value ?? '')) durText.value = text;
 	if (who !== durFor.value) durFor.value = who;
@@ -260,11 +261,72 @@ function applyDur () {
 	const t = durTarget();
 	// left as it was found: nothing is set (scenes of different times selected stay different)
 	if (String(durText.value ?? '') === durWas) { syncDur(); return; }
-	const v = durText.value === '' || durText.value === null ? 0 : Number(durText.value);
-	if (strip && t && v >= 0) strip.setDuration(v, t[0], t[1]);
+	// seconds (12.5), or beats with a b after the number (16b); empty or 0 is the default time
+	const typed = String(durText.value ?? '').trim();
+	const len = typed === '' ? { v: 0 } : readLength(typed);
+	if (!len) stripNote.value = `'${typed}' is not a time: seconds (12.5) or beats (16b)`;
+	else if (strip && t) {
+		const who = t[1] > t[0] ? `scenes ${t[0]} to ${t[1]} stay` : `scene ${t[0]} stays`;
+		strip.change(len.v > 0 ? `${who} ${lengthWord(len.v, len.unit)}${len.unit ? '' : ' s'}` : `${who} the default time`, (sc) => {
+			const unit = len.v > 0 ? len.unit : undefined;
+			if ((sc.dur || 0) === len.v && sc.unit === unit) return sc;
+			const { unit: was, ...rest } = sc;
+			return { ...rest, dur: len.v, ...(unit ? { unit } : {}) };
+		}, t[0], t[1]);
+	}
 	syncDur();
 }
 function leaveDur (e) { durTyping = false; syncDur(); e.target.blur(); }
+
+// ---- Play, armed ----
+// A long press on Play arms the player (it is a latch, as on the knob and Send icons): the show
+// then starts from the top when the song does (a MIDI Start, from whatever sends the clock),
+// pauses at its Stop and carries on at a Continue. A click plays and pauses as ever, armed or not.
+const ARM_MS = 500;
+let armTimer = null; let armPressed = false;
+function playDown (evt) {
+	if (evt.button) return;
+	armPressed = false;
+	clearTimeout(armTimer);
+	armTimer = setTimeout(async () => {
+		armTimer = null; armPressed = true;
+		const on = !info.armed;
+		const heard = await player.arm(on);
+		stripNote.value = !on ? 'play is no longer armed' : heard ? 'play is armed: the show starts from the top when the song does (a MIDI Start)' : 'play is armed, but there is no MIDI here to hear a song start by';
+		console.log('inact:', stripNote.value);
+	}, ARM_MS);
+}
+function playUp () { clearTimeout(armTimer); armTimer = null; }
+function playOff () { playUp(); armPressed = false; }
+function playClick (e) {
+	if (armPressed) { armPressed = false; return; }   // the click that ends a long press
+	state.doPlay(e);
+}
+
+// ---- times in beats ----
+// A scene's length, a cue's time and a transition's length may be in beats (`16b` in the file):
+// the player counts them on the tempo. `to beats` / `to seconds` turns the selected scenes'
+// times over at the tempo there is now; the strip draws a beat as long as it is at that tempo.
+const tempoNow = ref(120);
+const selInBeats = ref(false);
+const hasBeats = sc => sc.unit === BEATS || (sc.cues || []).some(c => c.unit === BEATS) || !!(sc.fx && sc.fx.unit === BEATS);
+const hasSeconds = sc => (sc.dur > 0 && sc.unit !== BEATS) || (sc.cues || []).some(c => c.unit !== BEATS) || !!(sc.fx && sc.fx.dur >= 0 && sc.fx.unit !== BEATS);
+const stripUnit = thing => (thing.unit === BEATS ? { per: 60 / state.tempo(), step: 'sketch' in thing ? 1 : 0.25, mark: 'b' } : null);
+function syncBeats () {
+	const bpm = state.tempo();
+	if (Math.abs(bpm - tempoNow.value) > 0.25) { tempoNow.value = bpm; if (strip) strip.retime(); }
+	const sl = stripSel.value;
+	const run = side.value === 'show' && sl && sl.from !== undefined ? state.playA.slice(sl.from, sl.to + 1) : [];
+	const all = run.length > 0 && run.some(hasBeats) && !run.some(hasSeconds);
+	if (all !== selInBeats.value) selInBeats.value = all;
+}
+function unitSel () {
+	const sl = stripSel.value; if (!strip || !sl || sl.from === undefined) return;
+	const bpm = state.tempo(); const back = selInBeats.value;
+	const who = sl.to > sl.from ? `scenes ${sl.from} to ${sl.to}` : `scene ${sl.from}`;
+	const done = strip.change(`${who} in ${back ? 'seconds' : 'beats'} (at ${Math.round(bpm * 10) / 10} bpm)`, sc => (back ? entryInSeconds(sc, bpm) : entryInBeats(sc, bpm)), sl.from, sl.to);
+	if (!done) stripNote.value = back ? 'nothing there is in beats' : 'nothing there has a time in seconds (a scene on the default time has no beats to be)';
+}
 
 function stripEdit (e) {
 	player.edit(e.scenes, view);
@@ -282,7 +344,7 @@ function stripTick () {
 	if (!strip) return;
 	strip.setDefaultDur(state.durOf({}));
 	if (side.value === 'show') strip.setPlayhead(state.position());
-	syncDur();
+	syncDur(); syncBeats();
 	stripFrame = strip.window.requestAnimationFrame(stripTick);
 }
 function closeStrip () {
@@ -365,6 +427,7 @@ async function makeStrip () {
 		emptyText: 'an empty show: click here and paste sketches (InAct text, plain sketches, Hydra links), or open a file',
 		join: sceneJoin,
 		onJoin: openJoin,
+		unit: stripUnit,
 		onEdit: stripEdit,
 		onOpen: (i, e) => (side.value === 'live' ? auditionLive(i, e) : state.jumpTo(e, i)),
 		onSelection: (sl) => { stripSel.value = sl; },
@@ -410,16 +473,16 @@ onBeforeUnmount(() => { closeStrip(); if (stripPortal) stripPortal.close(); unwa
 		</template>
 	</v-tooltip>
 	<template v-if="info.playing">
-	<v-tooltip location="bottom" text="Pause">
+	<v-tooltip location="bottom" :text="info.armed ? 'Pause. Armed: a MIDI Start begins the show from the top again. Long press: off' : 'Pause. Long press: arm it, to start with the song'">
 		<template v-slot:activator="{ props: tooltipProps }">
-			<IFa6RegularCirclePause v-bind="tooltipProps" @click="(e)=>{state.doPlay(e)}" />
+			<IFa6RegularCirclePause v-bind="tooltipProps" :class="{ 'inact-armed': info.armed }" @click="playClick" @pointerdown="playDown" @pointerup="playUp" @pointerleave="playOff" />
 		</template>
 	</v-tooltip>
 	</template>
 	<template v-if="!info.playing">
-		<v-tooltip location="bottom" text="Play">
+		<v-tooltip location="bottom" :text="info.armed ? 'Play. Armed: the show starts from the top when the song does (a MIDI Start), pauses with its Stop. Long press: off' : 'Play. Long press: arm it, and the show starts from the top when the song does (a MIDI Start)'">
 			<template v-slot:activator="{ props: tooltipProps }">
-				<IFa6SolidPlay v-bind="tooltipProps" @click="(e)=>{state.doPlay(e)}" />
+				<IFa6SolidPlay v-bind="tooltipProps" :class="{ 'inact-armed': info.armed }" @click="playClick" @pointerdown="playDown" @pointerup="playUp" @pointerleave="playOff" />
 			</template>
 		</v-tooltip>
 	</template>
@@ -537,9 +600,10 @@ onBeforeUnmount(() => { closeStrip(); if (stripPortal) stripPortal.close(); unwa
 		<button :disabled="!stripSel || stripSel.from === undefined" title="The selected scenes again, after themselves (Cmd/Ctrl-D)" @click="strip && strip.duplicateSelection()">again</button>
 		<button title="The scene that is up, made two where the playhead stands" @click="strip && strip.splitAt()">split</button>
 		<button :disabled="!stripSel || stripSel.from === undefined" title="Mark the selected scenes, or take the mark off (M): fast forward stops at a mark" @click="strip && strip.toggleMark()">mark</button>
-		<label class="inact-strip-dur" :title="durFor ? `How long ${durFor} ${durFor.includes(' to ') ? 'stay' : 'stays'}, in seconds: Enter sets it, empty is the default time. With no scene selected this is the scene that is up` : 'Select a scene to set how long it stays'">stays
-			<input v-model="durText" type="number" min="0" step="0.1" :disabled="!durFor" :placeholder="String(state.durOf({}))" @focus="durTyping = true; durWas = String(durText ?? '')" @blur="applyDur" @keydown.enter="$event.target.blur()" @keydown.escape="leaveDur" @keydown.stop> s
+		<label class="inact-strip-dur" :title="durFor ? `How long ${durFor} ${durFor.includes(' to ') ? 'stay' : 'stays'}: seconds (12.5), or beats with a b after the number (16b: counted on the tempo, a song's while a MIDI clock runs, and ending on a beat). Enter sets it, empty is the default time. With no scene selected this is the scene that is up` : 'Select a scene to set how long it stays'">stays
+			<input v-model="durText" type="text" inputmode="decimal" :disabled="!durFor" :placeholder="String(state.durOf({}))" @focus="durTyping = true; durWas = String(durText ?? '')" @blur="applyDur" @keydown.enter="$event.target.blur()" @keydown.escape="leaveDur" @keydown.stop>
 		</label>
+		<button :disabled="!stripSel || stripSel.from === undefined" :title="selInBeats ? `The selected scenes' times back in seconds, at the tempo there is now (${Math.round(tempoNow)} bpm)` : `The selected scenes' times in beats: how long each stays to the nearest beat, its cues and its transition to the nearest quarter, at the tempo there is now (${Math.round(tempoNow)} bpm). A scene in beats follows the tempo and ends on a beat`" @click="unitSel">{{ selInBeats ? 'to seconds' : 'to beats' }}</button>
 		<button :disabled="!stripSel || stripSel.from === undefined" title="Key (K): a key scene starts from a cleared slate (hush), so it looks the same however it is reached. Others play over whatever is running, as a live-coded change does" @click="strip && strip.toggleKey()">key</button>
 		<button :disabled="!stripSel" title="Take out the selected scenes or cue (Delete)" @click="strip && strip.deleteSelection()">delete</button>
 		<button :disabled="!stripSel || stripSel.from === undefined || stripSel.to === stripSel.from" title="Crunch: the selected run, one sketch with its numbers changed along the way, becomes one scene: its last version, for as long as the run lasted" @click="crunchSel(false)">crunch</button>
@@ -564,8 +628,8 @@ onBeforeUnmount(() => { closeStrip(); if (stripPortal) stripPortal.close(); unwa
 		<div class="inact-fx-title">{{ fxMenu.to > fxMenu.from ? `scenes ${fxMenu.from} to ${fxMenu.to} arrive by` : `scene ${fxMenu.from} arrives by` }}</div>
 		<button :class="{ on: !fxMenu.name }" title="Nothing of its own: the default in settings (key scenes by ...)" @click="setFx('')">default</button>
 		<button v-for="n in fxNames" :key="n" :class="{ on: fxMenu.name === n }" @click="setFx(n)">{{ n }}</button>
-		<label title="How long the transition takes, in seconds of the show. Empty is the transition's own length. Type it, then choose (or Enter for the one lit)">over
-			<input v-model="fxMenu.dur" type="number" min="0" step="0.1" placeholder="its own" @keydown.enter="setFx(fxMenu.name)" @keydown.escape="closeFxMenu"> s
+		<label title="How long the transition takes: seconds of the show (0.5), or beats with a b after the number (2b). Empty is the transition's own length. Type it, then choose (or Enter for the one lit)">over
+			<input v-model="fxMenu.dur" type="text" inputmode="decimal" placeholder="its own" @keydown.enter="setFx(fxMenu.name)" @keydown.escape="closeFxMenu">
 		</label>
 	</div>
 </div>
@@ -587,6 +651,7 @@ onBeforeUnmount(() => { closeStrip(); if (stripPortal) stripPortal.close(); unwa
 .inact-strip-head > .inact-strip-note { color: #888; margin-left: 6px; flex: 1 1 8em; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .inact-strip-side { margin-right: 8px; padding-right: 6px; border-right: 1px solid #666; }
 .inact-strip-pick { font: inherit; background: #222; color: #ddd; border: 1px solid #666; margin-right: 6px; max-width: 320px; }
+.inact-armed { color: #fc6; filter: drop-shadow(0 0 3px #fc6); }
 .inact-strip-dur { margin-right: 6px; color: #aaa; }
 .inact-strip-dur input { font: inherit; width: 5.5em; background: #222; color: #ddd; border: 1px solid #666; padding: 0 3px; }
 .inact-strip-dur input:disabled { color: #555; border-color: #444; }

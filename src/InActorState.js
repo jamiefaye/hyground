@@ -1,7 +1,8 @@
 import { getFileHandle, getNewFileHandle, readFile, verifyPermission, writeFile } from './fs-helpers.js';
 import { beeper } from './Beeper.js';
 import { lastParmTouch } from './Parm.js';
-import { parseInAct, scheduleCues, writeInAct } from 'hydra-synth/extensions/inact/inact-format.js';
+import { BEATS, inSeconds, parseInAct, scheduleCues, writeInAct } from 'hydra-synth/extensions/inact/inact-format.js';
+import { createBeatWaits, onGrid } from 'hydra-synth/extensions/inact/inact-beats.js';
 
 const beepsEnabled = false;
 
@@ -33,6 +34,13 @@ class InActorState {
     this.clockAt = Date.now()
     this.showTimers = new Set()
     this.blastOffTime = 0
+
+    // Beats: a time written in beats (`//+ 16b`, a cue `at 4b`) is counted on the tempo there is,
+    // a song's while a MIDI clock is followed. Outside show time: the rate does not touch it.
+    this.beatC = 0
+    this.beatAt = Date.now()
+    this.beats = createBeatWaits({ beat: () => this.beatNow(), bpm: () => this.tempo() })
+    this.activeBeats = null
 
     this.boundTimerHandler = this.timerHandler.bind(this)
     this.updateCountDownClock = this.updateCountDownClock.bind(this)
@@ -180,12 +188,64 @@ class InActorState {
   }
 
 
+  // ---- beats ----
+  // What the tempo and the beat are is the host's to say (`clock`: { bpm, beat, song }, `song`
+  // true while a MIDI clock is followed and `beat` is the song's); with none it is the page's
+  // parm clock, and with no tempo anywhere 120.
+  readClock ()
+  {
+    try {
+      if (this.clock) return this.clock() || {}
+      if (typeof window !== 'undefined' && window.parm && window.parm.clock) return window.parm.clock() || {}
+    } catch (err) { /* a clock that cannot be read is no clock */ }
+    return {}
+  }
+
+
+  tempo ()
+  {
+    const bpm = Number(this.readClock().bpm)
+    return bpm > 0 ? bpm : 120
+  }
+
+
+  // The beat it is: the song's while one runs, and counted on from there at the tempo when not
+  // (so the count only ever jumps when a song starts or is moved, which the waits allow for)
+  beatNow ()
+  {
+    const c = this.readClock()
+    const now = Date.now()
+    const bpm = Number(c.bpm) > 0 ? Number(c.bpm) : 120
+    if (c.song && isFinite(c.beat)) this.beatC = c.beat
+    else this.beatC += Math.max(0, now - this.beatAt) * bpm / 60000
+    this.beatAt = now
+    return this.beatC
+  }
+
+
+  // How long an entry stays, in what it is counted in: { v, unit } (unit BEATS, or none: seconds).
+  // The maximum is seconds: a scene in beats that would outstay it is cut to it, in seconds.
+  stay (entry)
+  {
+    if (entry && entry.unit === BEATS && entry.dur > 0) {
+      const max = Number(this.statusObj.maxDur) || 0
+      return max && inSeconds(entry.dur, BEATS, this.tempo()) > max ? { v: max } : { v: entry.dur, unit: BEATS }
+    }
+    return { v: this.durOf(entry) }
+  }
+
+
   clearTimer ()
   {
     if (this.activeTimer)
     {
       this.cancel(this.activeTimer)
       this.activeTimer = null
+    }
+    if (this.activeBeats)
+    {
+      this.beats.cancel(this.activeBeats)
+      this.activeBeats = null
     }
   }
 
@@ -207,12 +267,26 @@ class InActorState {
   }
 
 
-  startTimer (dur)
+  // unit BEATS: `dur` beats, ending on a beat when `snap` (by default: when it is whole beats)
+  startTimer (dur, unit, snap)
   {
     this.clearTimer()
+    if (unit === BEATS)
+    {
+      this.activeBeats = this.beats.after(dur, () => { this.activeBeats = null; this.boundTimerHandler() }, snap === undefined ? {} : { snap })
+      return
+    }
     const durMS = dur * 1000
     this.blastOffTime = this.showNow() + durMS
     this.activeTimer = this.after(durMS, this.boundTimerHandler)
+  }
+
+
+  // Show time the sketch that is up has left while it plays, in ms (a scene in beats: its beats at the tempo)
+  leftMs ()
+  {
+    if (this.activeBeats) return this.beats.left(this.activeBeats) * 60000 / this.tempo() * (this.rate > 0 ? this.rate : 1)
+    return this.blastOffTime - this.showNow()
   }
 
 
@@ -255,7 +329,7 @@ class InActorState {
     if (this.realTimePlayback)
     {
       // a hold in force shows in the countdown before the timer comes round to it
-      const left = wall(this.blastOffTime - this.showNow())
+      const left = wall(this.leftMs())
       const held = this.holdRemaining() * 1000
       this.statusObj.holding = this.holding === true || held > left
       tMinus = -Math.max(left, held)
@@ -296,8 +370,10 @@ class InActorState {
       // the way to move on at once). With none up yet, play starts by stepping.
       if (this.pausedLeft !== undefined)
       {
-        this.startTimer(this.pausedLeft / 1000)
+        if (this.pausedBeats !== undefined) this.startTimer(this.pausedBeats, BEATS, this.pausedSnap)
+        else this.startTimer(this.pausedLeft / 1000)
         this.pausedLeft = undefined
+        this.pausedBeats = undefined
       } else {
         this.moveDown(e, 'play')
       }
@@ -305,12 +381,46 @@ class InActorState {
       this.statusObj.playing = true;
     } else {
       // Paused: the sketch stays, and the clock stands at the time it had left
+      this.pausedBeats = this.activeBeats ? this.beats.left(this.activeBeats) : undefined
+      this.pausedSnap = this.activeBeats ? this.activeBeats.snap : undefined
+      this.pausedLeft = Math.max(0, this.leftMs())
       this.clearTimer();
       this.statusObj.playing = false;
-      this.pausedLeft = Math.max(0, this.blastOffTime - this.showNow())
       this.holding = false
       this.updateCountDownClock()
     }
+  }
+
+
+  // ---- started by the song ----
+  // Armed (a long press on Play), the show goes with the song: a MIDI Start begins it from the
+  // top, a Stop pauses it where it is, a Continue carries on. Play and pause by hand work as ever
+  // and leave it armed. Not armed, a song is nothing to the player (a show timed in beats still
+  // counts on its beat). Returns whether anything was done.
+  setArmed (on)
+  {
+    this.statusObj.armed = !!on
+    return this.statusObj.armed
+  }
+
+
+  songEvent (type, e)
+  {
+    if (!this.statusObj.armed || this.playA.length === 0) return false
+    if (type === 'start')
+    {
+      this.clearTimer()
+      this.playerIndex = -1
+      this.pausedLeft = undefined; this.pausedBeats = undefined; this.holding = false
+      this.realTimePlayback = true
+      this.statusObj.playing = true
+      this.moveDown(e, 'play')
+      this.startCountdownClock()
+      return true
+    }
+    if (type === 'stop' && this.realTimePlayback) { this.doPlay(e); return true }
+    if (type === 'continue' && !this.realTimePlayback) { this.doPlay(e); return true }
+    return false
   }
 
 
@@ -434,7 +544,11 @@ class InActorState {
   playCues (entry)
   {
     if (this.cuesOff) this.cuesOff()
-    this.cuesOff = scheduleCues(entry, n => { if (this.pressCue) this.pressCue(n) }, { setTimer: (fn, ms) => this.after(ms, fn), clearTimer: t => this.cancel(t) })
+    const from = this.beatNow()   // a cue in beats counts from where its sketch came up
+    this.cuesOff = scheduleCues(entry, n => { if (this.pressCue) this.pressCue(n) }, {
+      setTimer: (fn, ms) => this.after(ms, fn), clearTimer: t => this.cancel(t),
+      setBeatTimer: (fn, beats) => this.beats.after(beats, fn, { from }), clearBeatTimer: h => this.beats.cancel(h),
+    })
   }
 
 
@@ -447,7 +561,7 @@ class InActorState {
     // None of the new file's sketches is up yet: the first play or step forward shows the first one
     // (the index stood at 0, so they went to the second and the first waited for the loop to come round)
     this.playerIndex = -1;
-    this.pausedLeft = undefined;
+    this.pausedLeft = undefined; this.pausedBeats = undefined;
     const textA = text.split(/\r\n|\n/)
     const aSize = textA.length
     if (aSize > 0 && textA[0].startsWith('{"code":'))
@@ -486,7 +600,7 @@ class InActorState {
     this.clearTimer()
     if (this.cuesOff) this.cuesOff()
     this.realTimePlayback = false; this.statusObj.playing = false
-    this.pausedLeft = undefined; this.holding = false
+    this.pausedLeft = undefined; this.pausedBeats = undefined; this.holding = false
     this.playA = []; this.playerIndex = -1
     this.fileHandle = null
     this.statusObj.filename = ''; this.statusObj.dirty = false
@@ -520,10 +634,12 @@ class InActorState {
   }
 
 
-  // How long an entry stays when played: its own time, the default without one, never past the maximum
+  // How long an entry stays when played, in seconds: its own time (one in beats, at the tempo
+  // there is now), the default without one, never past the maximum
   durOf (entry)
   {
     let dur = entry && entry.dur
+    if (dur > 0 && entry.unit === BEATS) dur = inSeconds(dur, BEATS, this.tempo())
     if (!(dur > 0)) dur = Number(this.statusObj.defaultDur) || this.defaultDuration
     if (this.statusObj.maxDur && dur > this.statusObj.maxDur) dur = this.statusObj.maxDur
     return dur
@@ -537,7 +653,7 @@ class InActorState {
     const entry = this.playA[this.playerIndex]
     if (!entry) return null
     const dur = this.durOf(entry)
-    const left = this.realTimePlayback ? (this.blastOffTime - this.showNow()) / 1000 : (this.pausedLeft || 0) / 1000
+    const left = this.realTimePlayback ? this.leftMs() / 1000 : (this.pausedLeft || 0) / 1000
     return { index: this.playerIndex, at: Math.max(0, Math.min(dur, dur - left)) }
   }
 
@@ -567,9 +683,16 @@ class InActorState {
       if (at >= 0) this.playerIndex = at
       else if (there && (there.sketch === cur.sketch || this.playA.length === before.length)) {
         // changed where it stands (retimed, a cue moved, split, another sketch kept in its place): a new time counts from now on
-        if (this.durOf(there) !== this.durOf(cur)) {
-          const left = Math.max(0.05, this.durOf(there) - elapsed)
-          if (this.realTimePlayback) this.startTimer(left); else this.pausedLeft = left * 1000
+        const now = this.stay(there); const was = this.stay(cur)
+        if (now.v !== was.v || now.unit !== was.unit) {
+          if (now.unit === BEATS) {
+            const left = Math.max(0.05, now.v - elapsed * this.tempo() / 60)
+            if (this.realTimePlayback) this.startTimer(left, BEATS, onGrid(now.v))
+            else { this.pausedBeats = left; this.pausedSnap = onGrid(now.v); this.pausedLeft = inSeconds(left, BEATS, this.tempo()) * 1000 }
+          } else {
+            const left = Math.max(0.05, now.v - elapsed)
+            if (this.realTimePlayback) this.startTimer(left); else { this.pausedLeft = left * 1000; this.pausedBeats = undefined }
+          }
         }
       } else this.playerIndex = Math.min(this.playerIndex, this.playA.length) - 1 // taken out: the one before its place
     }
@@ -649,22 +772,29 @@ class InActorState {
 
     const sketchInfo = {};
     sketchInfo.key = entry.key === true;
-    if (entry.fx) sketchInfo.fx = entry.fx;   // how it arrives (its //@ fx line): the stage's to act on
+    // how it arrives (its //@ fx line): the stage's to act on. A length in beats is seconds by now, at this tempo
+    if (entry.fx) {
+      const { unit, ...fx } = entry.fx
+      sketchInfo.fx = unit === BEATS && fx.dur >= 0 ? { ...fx, dur: Math.round(inSeconds(fx.dur, BEATS, this.tempo()) * 1000) / 1000 } : fx
+    }
     sketchInfo.mark = entry.mark === true;
-    sketchInfo.dur = entry.dur;
+    sketchInfo.dur = entry.unit === BEATS ? this.durOf(entry) : entry.dur;
     this.updateText(entry.sketch, sketchInfo, e, what);
     // the cues pressed while this sketch was recorded, pressed again
     this.playCues(entry)
     this.shownAt = Date.now()
     this.holding = false
     const dur = this.durOf(entry)
+    const stay = this.stay(entry)
     if (this.realTimePlayback)
     {
       this.clearTimer()
-      this.startTimer(dur)
+      this.startTimer(stay.v, stay.unit)
     } else {
       // stepped to while paused: its whole time waits for play
       this.pausedLeft = (Number(dur) || 0) * 1000
+      this.pausedBeats = stay.unit === BEATS ? stay.v : undefined
+      this.pausedSnap = undefined
     }
     const xStr = this.playerIndex.toString();
     this.statusObj.playerIndex = xStr;
@@ -709,7 +839,7 @@ class InActorState {
       }
       const ent = this.playA[this.playerIndex]
       if ((ent.mark !== undefined && ent.mark )
-					|| (ent.dur !== undefined && ent.dur >= this.fastForwardDuration))
+					|| (ent.dur !== undefined && this.durOf(ent) >= this.fastForwardDuration && ent.dur > 0))
       {
         this.loadAtIndex(e, 'fast');
         return

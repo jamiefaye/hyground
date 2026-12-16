@@ -514,6 +514,12 @@
     // a cue from a recording, pressed at the moment it started when recorded
     state.pressCue = (n) => { const lib = stageHydra() && (stageHydra() as any).playLib; if (lib) lib.press(n, { immediate: true }); };
     state.onRate = (r: number) => applyRate(r);
+    // the tempo and the beat a show's times in beats go by: this Hydra's (a song's while a MIDI clock is followed)
+    state.clock = () => {
+      const h = stageHydra() as any; const c = h && h.clock; const t = performance.now();
+      const song = !!(c && c.following && c.following(t));
+      return { bpm: c && c.fresh && c.fresh(t) ? c.bpm : (h && h.synth ? h.synth.bpm : 0), beat: song ? c.beat(t) : 0, song };
+    };
   }
   // The show's rate (the stage's InAct player, or an editor's whose sketches come here): every Hydra
   // of the stage counts its time at it (hydra.rate), so the picture goes at the show's pace

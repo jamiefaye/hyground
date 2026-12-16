@@ -248,3 +248,67 @@ test('live keeps how a scene came in: key, and the transition the stage ran', ()
   st.evalDone({}, 'e', 0, { key: true, fx: { name: 'cut' } });
   assert.deepEqual(st.recordA.map(e => [e.sketch, e.key, e.fx]), [['a', undefined, undefined], ['b', true, undefined], ['c', true, { name: 'dissolve', dur: 2 }], ['d', undefined, undefined], ['e', true, { name: 'cut' }]]);
 });
+
+test('times in beats: scenes, cues and a transition go by the tempo, and follow it when it changes', () => {
+  mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 7_000_000 });
+  const shown = []; const pressed = []; const info = { defaultDur: 2, maxDur: 0, holdDur: 0 };
+  const st = new InActorState((s, i) => shown.push([s, i.fx ? i.fx.dur : null]), info);
+  let bpm = 120;
+  st.clock = () => ({ bpm });
+  st.pressCue = n => pressed.push(n);
+  st.loadPlayer('//+ 8b key\n//@ fx dissolve 2b\n//@ cue 1 at 2b\n//@ cue 2 at 0.5\nA\n\n\n\n//+ 4b\nB\n\n\n\n//+ 3\nC\n');
+  assert.deepEqual(st.playA.map(p => [p.dur, p.unit]), [[8, 'b'], [4, 'b'], [3, undefined]]);
+  const tick = ms => mock.timers.tick(ms);
+  assert.equal(st.durOf(st.playA[0]), 4);             // 8 beats at 120
+  st.doPlay();
+  assert.deepEqual(shown, [['A', 1]]);                // the dissolve's 2 beats are a second by now
+  tick(600); assert.deepEqual(pressed, [2]);          // the cue in seconds
+  tick(500); assert.deepEqual(pressed, [2, 1]);       // 2 beats in
+  assert.ok(Math.abs(st.position().at - 1.1) < 0.05, String(st.position().at));
+  tick(2800); assert.equal(shown.length, 1);
+  tick(200); assert.deepEqual(shown.map(s => s[0]), ['A', 'B']);   // 8 beats: 4 s
+  tick(1000);                                         // 2 of B's 4 beats gone
+  bpm = 60;                                           // the other two take two seconds now
+  tick(1700); assert.equal(shown.length, 2);
+  tick(600); assert.deepEqual(shown.map(s => s[0]), ['A', 'B', 'C']);
+  tick(3100); assert.deepEqual(shown.map(s => s[0]), ['A', 'B', 'C', 'A']);   // C is seconds, as ever
+
+  // pause holds the beats left; play carries on with them
+  bpm = 120;
+  tick(1000); st.doPlay();                            // paused with 6 of A's 8 beats left
+  tick(60000); assert.equal(shown.length, 4);
+  const left = -Number(info.countdown);               // about 3 s: 6 beats, less what it takes A to end on a beat
+  assert.ok(left > 2.5 && left < 3.5, info.countdown);
+  st.doPlay(); tick(left * 1000 - 300); assert.equal(shown.length, 4);
+  tick(600); assert.equal(shown.length, 5);
+
+  // the maximum is seconds: a scene in beats that would outstay it is cut to it
+  info.maxDur = 1; st.jumpTo(null, 0); tick(900); assert.equal(shown.length, 6); tick(200); assert.equal(shown.length, 7);
+  st.dispose();
+  mock.timers.reset();
+});
+
+test('times in beats: a song\'s beat is the count, whole beats end on a beat, and a song starting does not lose the place', () => {
+  mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 9_000_000 });
+  const shown = []; const info = { defaultDur: 2, maxDur: 0, holdDur: 0 };
+  const st = new InActorState(s => shown.push(s), info);
+  let song = true; let base = 3.4; const t0 = Date.now();
+  const songBeat = () => base + (Date.now() - t0) / 1000;     // 60 bpm
+  st.clock = () => ({ bpm: 60, beat: songBeat(), song });
+  st.loadPlayer('//+ 4b\nA\n\n\n\n//+ 4b\nB\n\n\n\n//+ 4b\nC\n');
+  const tick = ms => mock.timers.tick(ms);
+  st.doPlay();                                        // A comes up at beat 3.4: it ends on beat 7, not at 7.4
+  tick(3500); assert.deepEqual(shown, ['A']);
+  tick(200); assert.deepEqual(shown, ['A', 'B']);     // beat 7.1
+  tick(3900); assert.deepEqual(shown, ['A', 'B', 'C']);   // beat 11: B had its four beats, on the beat
+  tick(1000);                                         // beat 12, C has three to go
+  base -= 12;                                         // the song is started again: its beat is 0
+  tick(2800); assert.equal(shown.length, 3);
+  tick(400); assert.equal(shown.length, 4);
+  // an edit to the scene that is up: its new length counts from where it came up
+  tick(1000); st.setList([{ ...st.playA[0], dur: 2 }, st.playA[1], st.playA[2]]);
+  tick(600); assert.equal(shown.length, 4);
+  tick(400); assert.equal(shown.length, 5);           // on the beat two after the one it began on
+  st.dispose();
+  mock.timers.reset();
+});

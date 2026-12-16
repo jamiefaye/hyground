@@ -1418,6 +1418,12 @@
       if (!props.stage && props.autoStage) stageChannel.postMessage({ type: 'cue', n, immediate: true });
     };
     state.onRate = () => applyRate(true);
+    // the tempo and the beat a show's times in beats go by: this Hydra's (a song's while a MIDI clock is followed)
+    state.clock = () => {
+      const h = renderer(); const c = h && h.clock; const t = performance.now();
+      const song = !!(c && c.following && c.following(t));
+      return { bpm: c && c.fresh && c.fresh(t) ? c.bpm : (h && h.synth ? h.synth.bpm : 0), beat: song ? c.beat(t) : 0, song };
+    };
     applyRate();
   }
   // The InAct recorder hears the cues of every Hydra this view runs sketches on

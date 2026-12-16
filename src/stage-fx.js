@@ -108,7 +108,7 @@ export function arrival (told) {
 /** A scene's fx as a few words for a label: 'dissolve 0.5', 'cut', or '' when nothing is set. */
 export function fxLabel (fx) {
   if (!fx || !fx.name) return ''
-  return fx.dur >= 0 && fx.name !== 'cut' ? `${fx.name} ${Math.round(fx.dur * 100) / 100}` : fx.name
+  return fx.dur >= 0 && fx.name !== 'cut' ? `${fx.name} ${Math.round(fx.dur * 100) / 100}${fx.unit === 'b' ? 'b' : ''}` : fx.name
 }
 
 // ---- the compositor
