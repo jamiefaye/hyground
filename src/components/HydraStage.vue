@@ -1,5 +1,6 @@
 <script setup lang="ts">
   import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+  import { hostCaptAgent } from '../captagent-source.js';
   import Hydra from './Hydra.vue';
   import InActorPanel from './InActorPanel.vue';
   import StagePanel from './StagePanel.vue';
@@ -176,6 +177,13 @@
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'k' || e.key === 'K')) { e.preventDefault(); toggleKnobs(); }
   };
   onMounted(() => document.addEventListener('keydown', stageKeys));
+  // CaptAgent's studio way in: the stage's canvas, recorded in this window when a take is started there
+  // Take on the stage row starts and stops a take for every app listening (LJam's sound too).
+  let captHost: any = null;
+  const take = ref({ recording: false, seconds: 0, error: '' });
+  const toggleTake = () => { if (!captHost) return; if (take.value.recording) captHost.stop(); else captHost.start(); };
+  onMounted(() => { try { captHost = hostCaptAgent(() => fxCanvas, (s: any) => { take.value = s; }); } catch (e) { console.warn('CaptAgent source:', e); } });
+  onBeforeUnmount(() => { if (captHost) captHost.close(); });
   onBeforeUnmount(() => { document.removeEventListener('keydown', stageKeys); if (editorsPortal && !editorsPortal.closed) editorsPortal.close(); if (debugPortal && !debugPortal.closed) debugPortal.close(); });
 
   // Syphon output state
@@ -614,6 +622,8 @@
         :sketch="fxSketch"
         :update-script="updater"
         :syphon-available="syphonAvailable"
+        :take="take"
+        :toggle-take="toggleTake"
       />
     </div>
     <div ref="containerRef" class="hydra-container">

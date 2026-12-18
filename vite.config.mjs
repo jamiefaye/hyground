@@ -79,6 +79,8 @@ export default defineConfig({
       '@': fileURLToPath(new URL('./src', import.meta.url)),
       // the timeline of time series strips (~/hydrastuff/strips): its own folder, no package install
       'strips': fileURLToPath(new URL('../strips/src/index.js', import.meta.url)),
+      // CaptAgent's capture engine (~/audio/captagent): the stage records itself with it (src/captagent-source.js)
+      'captagent': fileURLToPath(new URL('../../audio/captagent/lib', import.meta.url)),
     },
     extensions: [
       '.js',

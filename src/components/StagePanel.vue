@@ -14,7 +14,11 @@
     isFullscreen: Boolean,
     toggleFullscreen: Function,
     openDocumentation: Function,
+    // CaptAgent's take (src/captagent-source.js): { recording, seconds, error }
+    take: Object,
+    toggleTake: Function,
   });
+  const takeClock = (s: number) => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
 
   // Sketch bank (the Editors panel; it was the Edit button until 2026-12-15) in a popup (or a box over the picture); Shift: the old separate /editor window
   function openEditor (evt) {
@@ -50,6 +54,11 @@
       :update-script="props.updateScript"
     />
   </v-col><v-col cols="auto" class="d-flex align-center ga-2">
+    <v-tooltip :text="props.take && props.take.error ? 'CaptAgent: ' + props.take.error : 'Record a take with CaptAgent: this stage\'s picture, and LJam\'s sound if it is open on this site. Again to stop; review it at /captagent/'">
+      <template #activator="{ props: tooltipProps }">
+        <v-btn v-bind="tooltipProps" size="x-small" :color="props.take && props.take.recording ? 'red' : undefined" :style="props.take && props.take.recording ? {} : { color: '#c62828' }" @click="props.toggleTake && props.toggleTake()">{{ props.take && props.take.recording ? '■ Take ' + takeClock(props.take.seconds) : '● Take' }}</v-btn>
+      </template>
+    </v-tooltip>
     <!-- faders, not the knob: the knob in an editor's row parms a sketch; this shows and hides the controllers on screen -->
     <v-tooltip text="Controllers on screen: each device in its own shape, with what parm put on it; again hides it (Cmd/Ctrl-Shift-K)">
       <template #activator="{ props: tooltipProps }">
