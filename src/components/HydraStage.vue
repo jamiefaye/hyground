@@ -186,101 +186,56 @@
   onBeforeUnmount(() => { if (captHost) captHost.close(); });
   onBeforeUnmount(() => { document.removeEventListener('keydown', stageKeys); if (editorsPortal && !editorsPortal.closed) editorsPortal.close(); if (debugPortal && !debugPortal.closed) debugPortal.close(); });
 
-  // Syphon output state
+  // Syphon output (Electron: the HYG Suite app, or hydra-syphon, offers window.syphonAPI).
+  // The frames come from the canvas's own capture stream, the one a CaptAgent take records:
+  // each is a frame that was shown, whole, whenever and however it was drawn (WebGL or WebGPU,
+  // this Hydra's timer or the Fx loop). Reading the canvas ourselves is a matter of timing: a
+  // WebGPU canvas is empty outside the task that drew it, and the output flashed or stayed black.
+  // Nothing runs, and nothing about the Hydra changes, until the switch is on.
   const syphonAvailable = ref(false);
   const syphonActive = ref(false);
-  let syphonFrameCount = 0;
-  let syphonLoopId: number | null = null;
-  let syphonReadbackCanvas: OffscreenCanvas | null = null;
-  let syphonReadbackCtx: OffscreenCanvasRenderingContext2D | null = null;
+  const SYPHON_FPS = 30;
+  let syphonRun: { stop: () => void, canvas: any } | null = null;
 
-  // Check for Syphon API (available when running in Electron with hydra-syphon)
   async function initSyphon() {
-    if (window.syphonAPI) {
-      syphonAvailable.value = await window.syphonAPI.isAvailable();
-      if (syphonAvailable.value) {
-        console.log('Syphon API available - recreating Hydra with preserveDrawingBuffer');
-        keyctr.value++;  // Force Hydra recreation with preserveDrawingBuffer enabled
-      }
-    }
+    if (window.syphonAPI) syphonAvailable.value = await window.syphonAPI.isAvailable();
   }
+
+  function startSyphonFrames (canvas) {
+    stopSyphonFrames();
+    if (!canvas || typeof (window as any).MediaStreamTrackProcessor !== 'function') { console.error('Syphon: this browser cannot read the canvas as frames'); return; }
+    const track = canvas.captureStream(SYPHON_FPS).getVideoTracks()[0];
+    const reader = new (window as any).MediaStreamTrackProcessor({ track }).readable.getReader();
+    let on = true; let pixels = new Uint8Array(0);
+    syphonRun = { canvas, stop: () => { on = false; reader.cancel().catch(() => {}); track.stop(); } };
+    (async () => {
+      while (on) {
+        const { value: frame, done } = await reader.read();
+        if (done || !frame) break;
+        try {
+          const width = frame.displayWidth; const height = frame.displayHeight;
+          if (pixels.length !== width * height * 4) pixels = new Uint8Array(width * height * 4);
+          const t0 = performance.now();
+          await frame.copyTo(pixels, { format: 'RGBA' });
+          if (on) window.syphonAPI.publishFrame(pixels.buffer, width, height, false);   // rows from the top
+          ledger.add('stage syphon', performance.now() - t0, 'gpu');
+        } catch (e) { console.error('Syphon publish error:', e); } finally { frame.close(); }
+      }
+    })().catch(err => console.error('Syphon:', err));
+  }
+  function stopSyphonFrames () { if (syphonRun) { syphonRun.stop(); syphonRun = null; } }
 
   async function toggleSyphon() {
     if (!syphonAvailable.value) return;
-
     if (panelParams.syphon) {
-      const result = await window.syphonAPI.startServer('Hydra Stage');
+      const result = await window.syphonAPI.startServer('HyGround');
       syphonActive.value = result.success;
-      if (result.success) {
-        console.log('Syphon server started');
-        // Start dedicated Syphon loop if FX mode is not active
-        if (!fxActiveRef.value) {
-          startSyphonLoop();
-        }
-      } else {
-        console.error('Failed to start Syphon:', result.error);
-      }
+      if (result.success) startSyphonFrames(fxCanvas);
+      else console.error('Failed to start Syphon:', result.error);
     } else {
+      stopSyphonFrames();
       await window.syphonAPI.stopServer();
       syphonActive.value = false;
-      stopSyphonLoop();
-      console.log('Syphon server stopped');
-    }
-  }
-
-  function startSyphonLoop() {
-    if (syphonLoopId) return; // Already running
-
-    function frame() {
-      publishToSyphon();
-      syphonLoopId = requestAnimationFrame(frame);
-    }
-    syphonLoopId = requestAnimationFrame(frame);
-  }
-
-  function stopSyphonLoop() {
-    if (syphonLoopId) {
-      cancelAnimationFrame(syphonLoopId);
-      syphonLoopId = null;
-    }
-  }
-
-  async function publishToSyphon() {
-    if (!syphonActive.value || !hydraRenderer || !fxCanvas) return;
-
-    // Throttle to ~30fps for Syphon to reduce CPU overhead
-    syphonFrameCount++;
-    if (syphonFrameCount % 2 !== 0) return;
-
-    const width = hydraRenderer.width;
-    const height = hydraRenderer.height;
-
-    try {
-      // WebGL mode - use regl.read() for fast pixel readback
-      if (hydraRenderer.regl) {
-        const pixels = hydraRenderer.regl.read();
-        window.syphonAPI.publishFrame(pixels.buffer, width, height);
-      }
-      // WebGPU mode - use createImageBitmap + offscreen canvas
-      else if (panelParams.wgsl && fxCanvas) {
-        // Create/resize readback canvas if needed
-        if (!syphonReadbackCanvas || syphonReadbackCanvas.width !== width || syphonReadbackCanvas.height !== height) {
-          syphonReadbackCanvas = new OffscreenCanvas(width, height);
-          syphonReadbackCtx = syphonReadbackCanvas.getContext('2d', { willReadFrequently: true });
-        }
-        if (!syphonReadbackCtx) return;
-
-        // Copy from WebGPU canvas to 2D canvas
-        const bitmap = await createImageBitmap(fxCanvas);
-        syphonReadbackCtx.drawImage(bitmap, 0, 0);
-        bitmap.close();
-
-        // Read pixels from 2D canvas
-        const imageData = syphonReadbackCtx.getImageData(0, 0, width, height);
-        window.syphonAPI.publishFrame(imageData.data.buffer, width, height);
-      }
-    } catch (e) {
-      console.error('Syphon publish error:', e);
     }
   }
 
@@ -330,9 +285,7 @@
       resizeObserver = null;
     }
     closeFx();
-    stopSyphonLoop();
-    syphonReadbackCanvas = null;
-    syphonReadbackCtx = null;
+    stopSyphonFrames();
     if (syphonActive.value) {
       window.syphonAPI?.stopServer();
     }
@@ -432,6 +385,7 @@
   async function reportHydra (newH, newCanvas) {
     hydraRenderer = newH;
     fxCanvas = newCanvas;
+    if (syphonActive.value && (!syphonRun || syphonRun.canvas !== newCanvas)) startSyphonFrames(newCanvas);   // a new canvas: its frames now
     if (!fx) stageRenderer.value = newH;
     applyRate();
     console.log('New Hydra instance reported.');
@@ -497,14 +451,12 @@
       const cost = performance.now() - now;
       ledger.add('stage', cost);
       debugMeter.frame(dt, cost);
-      ledger.time('stage syphon', publishToSyphon);
       fxLoopId = requestAnimationFrame(frame);
     }
     fxLoopId = requestAnimationFrame(frame);
   }
   function stopAnimationLoops () {
     if (fxLoopId) { cancelAnimationFrame(fxLoopId); fxLoopId = null; }
-    stopSyphonLoop();
   }
 
   function closeFx () {
@@ -516,7 +468,6 @@
     debugMeter.reset();
     stageRenderer.value = hydraRenderer;
     fxActiveRef.value = false;      // the canvas Hydra ticks itself again and takes the sketch that is up
-    if (syphonActive.value) startSyphonLoop();
   }
   // the stage changed size: the scene Hydras follow the canvas
   watch([widthRef, heightRef], ([w, h]) => { if (fx && w > 100 && h > 100) fx.resize(w, h); });
@@ -635,7 +586,6 @@
         ledger="stage"
         :gpu-device="sharedDeviceRef"
         :height="heightRef"
-        :preserve-drawing-buffer="syphonAvailable"
         :report-hydra="reportHydra"
         :sketch="canvasSketch"
         :sketch-info="fxsketchInfo"
