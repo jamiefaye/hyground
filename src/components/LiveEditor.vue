@@ -13,6 +13,7 @@
   import { parmScrub, setParm } from '../parm-scrub.js';
   import { commitTexts } from '../editor-commit.js';
   import { foldBaked } from '../fold-baked.js';
+  import { aiMark, flashAi } from '../ai-mark.js';
 
   const props = defineProps({
     text: String,
@@ -47,6 +48,7 @@
     EditorView.lineWrapping,
     parmScrub(),
     foldBaked(),   // the baked takes and gestures blocks arrive folded
+    aiMark(),      // a text Claude wrote is marked for a moment
   ];
   // The parm cells: told to the view after the text it indexes is in (the text watcher runs first)
   const cm = ref<any>(null);
@@ -64,7 +66,7 @@
     el?.focus();
   }
   // commit: texts as undo steps of their own (editor-commit.js); the document ends on the last
-  defineExpose({ focus, commit: (...texts: string[]) => commitTexts(cm.value && cm.value.view, texts) });
+  defineExpose({ focus, commit: (...texts: string[]) => commitTexts(cm.value && cm.value.view, texts), markAi: () => flashAi(cm.value && cm.value.view) });
 </script>
 
 <template>

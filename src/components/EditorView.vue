@@ -18,6 +18,7 @@
   import { RandomHydra } from '../RandomHydra.js';
   import { useAppStore } from '@/stores/app';
   import { pageLedger } from '../ledger.js';
+  import { agentEditor } from '../suite-agent.js';
 
   const props = defineProps({
     index: Number,
@@ -123,6 +124,24 @@
   onBeforeUnmount(() => {
     stageChannel.close();
   });
+
+  // Claude, inside the HYG Suite app (suite-agent.js): this editor's text read, written as one undo
+  // step and marked as Claude's for a moment, and run as Send runs it
+  const agentGone = agentEditor({
+    live: !!props.live,
+    index: () => props.index,
+    text: () => nextSketch.value,
+    running: () => sketch.value,
+    set (text) {
+      nextSketch.value = text;
+      const done = commitToEditor(text);
+      const ed = liveEditorRef.value || editorRef.value;
+      if (ed && ed.markAi) ed.markAi();
+      return done;
+    },
+    run: () => sendTargetHydra(),
+  });
+  onBeforeUnmount(agentGone);
 
   // (a text this view put into the editor itself, commitToEditor, comes back here a moment later:
   // nextSketch is already where it should be, and may have moved on since)

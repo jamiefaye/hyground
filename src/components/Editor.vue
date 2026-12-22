@@ -12,6 +12,7 @@ import type { ViewUpdate } from '@codemirror/view';
 import { parmScrub, setParm } from '../parm-scrub.js';
 import { foldBaked } from '../fold-baked.js';
 import { commitTexts } from '../editor-commit.js';
+import { aiMark, flashAi } from '../ai-mark.js';
   
   const props = defineProps({
   	text: String,
@@ -37,14 +38,15 @@ const dark: Ref<boolean> = ref(
  * @see {@link https://codemirror.net/6/docs/ref/#language | @codemirror/language}
  */
 const lang: LanguageSupport = javascript();
-const extensions: Extension[] = [parmScrub(), foldBaked()];
+const extensions: Extension[] = [parmScrub(), foldBaked(), aiMark()];
 
 // The parm cells: told to the view after the text it indexes is in (the text watcher runs first)
 const cm = ref<any>(null);
 watch(() => props.parm, p => { const view = cm.value && cm.value.view; if (view) view.dispatch({ effects: setParm.of(p || null) }); }, { flush: 'post' });
 
 // Texts as undo steps of their own (editor-commit.js): the document ends on the last
-defineExpose({ commit: (...texts: string[]) => commitTexts(cm.value && cm.value.view, texts) });
+// markAi: the text now in the editor is shown for a moment as Claude's (ai-mark.js)
+defineExpose({ commit: (...texts: string[]) => commitTexts(cm.value && cm.value.view, texts), markAi: () => flashAi(cm.value && cm.value.view) });
 
 </script>
 
